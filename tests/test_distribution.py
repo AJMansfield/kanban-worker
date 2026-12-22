@@ -59,6 +59,21 @@ class DistributionTests(unittest.TestCase):
         for heavy in ("web_search", "browser_cdp", "session_search", "image_gen", "computer_use"):
             self.assertNotIn(heavy, names)
 
+    def test_config_pins_model_provider(self):
+        """Provider selection is per profile (#39398): a frozen config without
+        model.provider makes the spawned worker's route_runtime raise
+        AuthError(no_provider_configured) before any prompt is assembled.
+        --force installs replace config.yaml, so this must live in the
+        distribution file, not in the installed profile.
+        """
+        cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+        model = cfg.get("model")
+        self.assertIsInstance(model, dict, "config.yaml needs a model block")
+        self.assertEqual(model.get("provider"), "nous")
+        self.assertTrue(model.get("default"), "a default model keeps cards without --model working")
+        self.assertIn("inference-api.nousresearch.com", str(model.get("base_url")))
+        self.assertEqual(model.get("api_mode"), "chat_completions")
+
     def test_dispatcher_owns_cwd(self):
         # Guard: deleting the cd instruction is only safe while code still sets it.
         root = _source_root()
