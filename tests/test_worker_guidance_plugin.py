@@ -48,6 +48,16 @@ class WorkerGuidanceTests(unittest.TestCase):
         with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
             self.assertEqual(mod.render(info), "")
 
+    def test_worker_session_id_is_not_the_task_id(self):
+        # Regression: agent.session_id is a `local-...` session id; the task id
+        # lives in HERMES_KANBAN_TASK. Guidance must not gate on their equality.
+        mod = _plugin()
+        with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
+            with patch.object(mod, "_child_ids", return_value=[]):
+                text = mod.render(dict(INFO, session_id="local-a1b2c3", conversation_id="local-a1b2c3"))
+        self.assertIn("kanban comments", text)
+        self.assertTrue("kanban_show" not in text)
+
     def test_child_guidance_only_when_children_exist(self):
         mod = _plugin()
         with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
