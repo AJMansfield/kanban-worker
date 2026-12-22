@@ -74,6 +74,21 @@ class DistributionTests(unittest.TestCase):
         self.assertIn("inference-api.nousresearch.com", str(model.get("base_url")))
         self.assertEqual(model.get("api_mode"), "chat_completions")
 
+    def test_config_opts_out_of_core_prompt_bloat(self):
+        """Config-only trims plus opt-outs for the core gates shipped in the patch."""
+        agent = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))["agent"]
+        for key in ("kanban_guidance", "task_completion_guidance",
+                    "parallel_tool_call_guidance", "environment_probe",
+                    "hermes_agent_help_guidance", "wsl_environment_hint"):
+            self.assertIs(agent.get(key), False, f"agent.{key} should be false for this worker")
+
+    def test_core_trim_patch_is_shipped(self):
+        patch = (ROOT / "patches" / "worker-prompt-trim.patch").read_text(encoding="utf-8")
+        for marker in ('"cron", "kanban"', '"hermes_agent_help_guidance": True',
+                       '"wsl_environment_hint": True', 'def build_environment_hints(*, wsl_hint',
+                       '_help_guidance_slot is not None'):
+            self.assertIn(marker, patch, "core trim patch is missing a gate")
+
     def test_dispatcher_owns_cwd(self):
         # Guard: deleting the cd instruction is only safe while code still sets it.
         root = _source_root()

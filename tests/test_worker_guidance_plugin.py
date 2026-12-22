@@ -43,7 +43,8 @@ def _git_repo(tmp):
 
 
 class WorkerGuidanceTests(unittest.TestCase):
-    def test_register_section_and_per_call_middleware(self):
+    def test_register_only_per_call_middleware(self):
+        """No frozen plugin section: SOUL.md owns worker identity and lifecycle."""
         mod = _plugin()
         sections, middleware = [], []
         ctx = type("Ctx", (), {
@@ -51,31 +52,29 @@ class WorkerGuidanceTests(unittest.TestCase):
             "register_middleware": lambda self, *a, **kw: middleware.append((a, kw)),
         })()
         mod.register(ctx)
-        self.assertEqual(len(sections), 1)
-        self.assertEqual(sections[0][0][0], "task-worker.guidance")
-        self.assertTrue(callable(sections[0][0][1]))
-        self.assertEqual(sections[0][1].get("position"), "after_memory")
+        self.assertEqual(sections, [], "a frozen guidance section is redundant with SOUL.md")
         self.assertEqual(len(middleware), 1)
         self.assertEqual(middleware[0][0][0], "llm_request")
         self.assertTrue(callable(middleware[0][0][1]))
+        self.assertFalse(hasattr(mod, "render"), "no section renderer should ship")
 
-    def test_no_guidance_outside_a_worker(self):
+    def test_no_context_outside_a_worker(self):
         mod = _plugin()
         with patch.dict(os.environ, {"HERMES_KANBAN_TASK": ""}):
-            self.assertEqual(mod.render(INFO), "")
             self.assertIsNone(mod._per_call_context(**_request({"role": "user", "content": "hi"})))
-        info = dict(INFO, profile_name="default")
-        with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
-            self.assertEqual(mod.render(info), "")
 
-    def test_worker_session_id_is_not_the_task_id(self):
+    def test_worker_identity_comes_from_owned_task(self):
         # Regression: agent.session_id is a `local-...` session id; the task id
-        # lives in HERMES_KANBAN_TASK. Guidance must not gate on their equality.
+        # lives in HERMES_KANBAN_TASK. Middleware must use owned_kanban_task().
         mod = _plugin()
-        with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
-            text = mod.render(dict(INFO, session_id="local-a1b2c3", conversation_id="local-a1b2c3"))
-        self.assertIn("kanban comments", text)
-        self.assertTrue("kanban_show" not in text)
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"HERMES_KANBAN_TASK": "task-1", "HERMES_KANBAN_WORKSPACE": tmp}
+            with patch.dict(os.environ, env):
+                with patch.object(mod, "_children", return_value=[]):
+                    result = mod._per_call_context(**_request({"role": "user", "content": "do the task"}))
+        self.assertIsInstance(result, dict)
+        self.assertIn("# Workspace", result["request"]["messages"][-1]["content"])
+        self.assertTrue("kanban_show" not in result["request"]["messages"][-1]["content"])
 
     def test_workspace_snapshot_is_bounded_data(self):
         mod = _plugin()
@@ -118,19 +117,6 @@ class WorkerGuidanceTests(unittest.TestCase):
             text = mod._git_state(tmp)
         self.assertIn("more", text)
         self.assertLess(len(text), 1300)
-
-    def test_section_excludes_volatile_data(self):
-        """The frozen section holds rules only; every fact is per-call."""
-        mod = _plugin()
-        with tempfile.TemporaryDirectory() as tmp:
-            with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
-                with patch.object(mod, "_children", side_effect=AssertionError("no board read in render")):
-                    text = mod.render(dict(INFO, cwd=tmp))
-        self.assertIn("kanban comments", text)
-        self.assertTrue("# Workspace" not in text)
-        self.assertTrue("# Git state" not in text)
-        self.assertTrue("This task has child cards:" not in text)
-        self.assertTrue("kanban_show" not in text)
 
     def test_per_call_context_refreshes_each_call(self):
         """Dispatcher-style injection: fresh workspace AND git facts on every call."""
@@ -264,13 +250,16 @@ class WorkerGuidanceTests(unittest.TestCase):
         self.assertGreater(len(right), len(left))
 
     def test_worker_facing_text_is_silent_about_setup(self):
+        """SOUL.md is the only worker-facing prose; the middleware is data-only."""
         mod = _plugin()
-        with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
-            text = mod.render(INFO)
-        combined = ((ROOT / "SOUL.md").read_text(encoding="utf-8") + "\n" + text).lower()
+        combined = (ROOT / "SOUL.md").read_text(encoding="utf-8").lower()
         for forbidden in ("kanban_show()", "call `kanban_show`", "orient", "injected",
                           "first message", "$hermes_kanban_workspace", "cd "):
             self.assertTrue(forbidden not in combined, f"worker prompt still names {forbidden!r}")
+        clause = mod._children_clause(CHILDREN).lower()
+        for forbidden in DATA_ONLY_FORBIDDEN:
+            self.assertTrue(forbidden.lower() not in clause, f"child block carries {forbidden!r}")
+        self.assertIn(" if ", clause, "inspection stays conditional, not an order")
 
 
 class _NullContext:
