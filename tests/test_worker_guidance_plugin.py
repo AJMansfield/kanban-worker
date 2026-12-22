@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +18,8 @@ INFO = {
     "provider": "provider", "platform": "cli", "profile_name": "task-worker",
     "cwd": "/workspace", "client": "", "client_version": "",
 }
+CHILDREN = [("t_123456", "QA the change"), ("t_abcdef", "Release notes")]
+DATA_ONLY_FORBIDDEN = ("pwd", "ls -la", "cd ", "git status", "git -C")
 
 
 def _plugin():
@@ -31,6 +34,12 @@ def _plugin():
 
 def _request(*messages):
     return {"request": {"model": "m", "messages": list(messages)}, "original_request": {}}
+
+
+def _git_repo(tmp):
+    subprocess.run(["git", "init", "-q", tmp], check=True, capture_output=True)
+    subprocess.run(["git", "-C", tmp, "-c", "user.email=a@b", "-c", "user.name=a",
+                    "commit", "-q", "--allow-empty", "-m", "init"], check=True, capture_output=True)
 
 
 class WorkerGuidanceTests(unittest.TestCase):
@@ -54,6 +63,7 @@ class WorkerGuidanceTests(unittest.TestCase):
         mod = _plugin()
         with patch.dict(os.environ, {"HERMES_KANBAN_TASK": ""}):
             self.assertEqual(mod.render(INFO), "")
+            self.assertIsNone(mod._per_call_context(**_request({"role": "user", "content": "hi"})))
         info = dict(INFO, profile_name="default")
         with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
             self.assertEqual(mod.render(info), "")
@@ -63,8 +73,7 @@ class WorkerGuidanceTests(unittest.TestCase):
         # lives in HERMES_KANBAN_TASK. Guidance must not gate on their equality.
         mod = _plugin()
         with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
-            with patch.object(mod, "_children", return_value=[]):
-                text = mod.render(dict(INFO, session_id="local-a1b2c3", conversation_id="local-a1b2c3"))
+            text = mod.render(dict(INFO, session_id="local-a1b2c3", conversation_id="local-a1b2c3"))
         self.assertIn("kanban comments", text)
         self.assertTrue("kanban_show" not in text)
 
@@ -79,7 +88,7 @@ class WorkerGuidanceTests(unittest.TestCase):
             self.assertIn("`hello.py`", text)
             self.assertIn("`src`", text)
             self.assertIn("dir", text)
-            for forbidden in ("pwd", "ls -la", "cd ", "kanban_show"):
+            for forbidden in (*DATA_ONLY_FORBIDDEN, "kanban_show"):
                 self.assertTrue(forbidden not in text, f"snapshot must be data ({forbidden})")
         self.assertIn("empty", mod._workspace_snapshot(tempfile.mkdtemp()))
         with tempfile.TemporaryDirectory() as tmp:
@@ -89,60 +98,132 @@ class WorkerGuidanceTests(unittest.TestCase):
         self.assertIn("more", text)
         self.assertLess(len(text), 1300)
 
-    def test_section_excludes_workspace_data(self):
-        # Workspace data is per-call; the frozen section must not duplicate it.
+    def test_git_state_is_bounded_data(self):
+        mod = _plugin()
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(mod._git_state(tmp), "", "non-git workspace gets no git block")
+            _git_repo(tmp)
+            Path(tmp, "dirty.txt").write_text("x")
+            text = mod._git_state(tmp)
+            self.assertIn("# Git state", text)
+            self.assertIn("branch:", text)
+            self.assertIn("HEAD:", text)
+            self.assertIn("dirty.txt", text)
+            for forbidden in DATA_ONLY_FORBIDDEN:
+                self.assertTrue(forbidden not in text, f"git block must be data ({forbidden})")
+        with tempfile.TemporaryDirectory() as tmp:
+            _git_repo(tmp)
+            for i in range(60):
+                Path(tmp, f"file{i:03d}.txt").write_text("x")
+            text = mod._git_state(tmp)
+        self.assertIn("more", text)
+        self.assertLess(len(text), 1300)
+
+    def test_section_excludes_volatile_data(self):
+        """The frozen section holds rules only; every fact is per-call."""
         mod = _plugin()
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
-                with patch.object(mod, "_children", return_value=[]):
+                with patch.object(mod, "_children", side_effect=AssertionError("no board read in render")):
                     text = mod.render(dict(INFO, cwd=tmp))
-        self.assertTrue("# Workspace" not in text)
         self.assertIn("kanban comments", text)
+        self.assertTrue("# Workspace" not in text)
+        self.assertTrue("# Git state" not in text)
+        self.assertTrue("This task has child cards:" not in text)
+        self.assertTrue("kanban_show" not in text)
 
-    def test_workspace_context_refreshes_each_call(self):
-        """Dispatcher-style injection: fresh data on every API call, not a frozen block."""
+    def test_per_call_context_refreshes_each_call(self):
+        """Dispatcher-style injection: fresh workspace AND git facts on every call."""
+        mod = _plugin()
+        with tempfile.TemporaryDirectory() as tmp:
+            _git_repo(tmp)
+            Path(tmp, "a.txt").write_text("a")
+            env = {"HERMES_KANBAN_TASK": "task-1", "HERMES_KANBAN_WORKSPACE": tmp}
+            with patch.dict(os.environ, env):
+                with patch.object(mod, "_children", return_value=[]):
+                    first = mod._per_call_context(**_request({"role": "user", "content": "do the task"}))
+                    self.assertIsInstance(first, dict)
+                    tail = first["request"]["messages"][-1]
+                    self.assertEqual(tail["role"], "user")
+                    self.assertEqual(tail["content"].count("do the task"), 1, "no accumulation")
+                    self.assertIn("# Workspace", tail["content"])
+                    self.assertIn("# Git state", tail["content"])
+                    self.assertIn("`a.txt`", tail["content"])
+                    self.assertTrue("`b.txt`" not in tail["content"])
+                    for forbidden in DATA_ONLY_FORBIDDEN:
+                        self.assertTrue(forbidden not in tail["content"])
+                    # A second call with the same request sees the changed workspace and git status.
+                    Path(tmp, "b.txt").write_text("b")
+                    second = mod._per_call_context(**_request({"role": "user", "content": "do the task"}))
+                    content = second["request"]["messages"][-1]["content"]
+                    self.assertIn("`b.txt`", content)
+                    self.assertIn("b.txt", content.split("# Git state", 1)[1])
+                    self.assertEqual(content.count("# Workspace"), 1, "no accumulation")
+                    self.assertEqual(content.count("# Git state"), 1, "no accumulation")
+
+    def test_per_call_context_includes_all_three_blocks(self):
+        mod = _plugin()
+        with tempfile.TemporaryDirectory() as tmp:
+            _git_repo(tmp)
+            Path(tmp, "file.txt").write_text("x")
+            env = {"HERMES_KANBAN_TASK": "task-1", "HERMES_KANBAN_WORKSPACE": tmp}
+            with patch.dict(os.environ, env):
+                with patch.object(mod, "_children", return_value=CHILDREN):
+                    result = mod._per_call_context(**_request({"role": "user", "content": "do the task"}))
+            content = result["request"]["messages"][-1]["content"]
+        for heading in ("# Workspace", "# Git state", "This task has child cards:"):
+            self.assertIn(heading, content)
+            self.assertEqual(content.count(heading), 1)
+        for forbidden in DATA_ONLY_FORBIDDEN:
+            self.assertTrue(forbidden not in content)
+        self.assertLess(len(content), 4000, "aggregate context is bounded")
+
+    def test_per_call_context_omits_absent_blocks(self):
         mod = _plugin()
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "a.txt").write_text("a")
             env = {"HERMES_KANBAN_TASK": "task-1", "HERMES_KANBAN_WORKSPACE": tmp}
             with patch.dict(os.environ, env):
-                first = mod._workspace_context(**_request({"role": "user", "content": "do the task"}))
-                self.assertIsInstance(first, dict)
-                first_request = first["request"]
-                tail = first_request["messages"][-1]
-                self.assertEqual(tail["role"], "user")
-                self.assertEqual(tail["content"].count("do the task"), 1, "no accumulation")
-                self.assertIn("# Workspace", tail["content"])
-                self.assertIn("`a.txt`", tail["content"])
-                self.assertTrue("`b.txt`" not in tail["content"])
-                for forbidden in ("pwd", "ls -la", "cd "):
-                    self.assertTrue(forbidden not in tail["content"])
-                # A second call with the same request sees the changed workspace.
-                Path(tmp, "b.txt").write_text("b")
-                second = mod._workspace_context(**_request({"role": "user", "content": "do the task"}))
-                second_content = second["request"]["messages"][-1]["content"]
-                self.assertIn("`b.txt`", second_content)
-                self.assertEqual(second_content.count("# Workspace"), 1, "no accumulation")
+                with patch.object(mod, "_children", return_value=[]):
+                    result = mod._per_call_context(**_request({"role": "user", "content": "do the task"}))
+            content = result["request"]["messages"][-1]["content"]
+        self.assertIn("# Workspace", content)
+        self.assertTrue("# Git state" not in content)
+        self.assertTrue("This task has child cards:" not in content)
+        self.assertTrue("kanban_show" not in content)
 
-    def test_workspace_context_on_tool_turn(self):
+    def test_per_call_context_fails_open_on_board_error(self):
         mod = _plugin()
         with tempfile.TemporaryDirectory() as tmp:
-            with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1", "HERMES_KANBAN_WORKSPACE": tmp}):
-                result = mod._workspace_context(**_request(
-                    {"role": "user", "content": "do the task"},
-                    {"role": "assistant", "content": ""},
-                    {"role": "tool", "content": "some output"}))
+            env = {"HERMES_KANBAN_TASK": "task-1", "HERMES_KANBAN_WORKSPACE": tmp}
+            with patch.dict(os.environ, env):
+                with patch.object(mod, "_children", side_effect=OSError("board locked")):
+                    result = mod._per_call_context(**_request({"role": "user", "content": "do the task"}))
+            content = result["request"]["messages"][-1]["content"]
+        self.assertIn("# Workspace", content)
+        self.assertTrue("This task has child cards:" not in content)
+
+    def test_per_call_context_on_tool_turn(self):
+        mod = _plugin()
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"HERMES_KANBAN_TASK": "task-1", "HERMES_KANBAN_WORKSPACE": tmp}
+            with patch.dict(os.environ, env):
+                with patch.object(mod, "_children", return_value=[]):
+                    result = mod._per_call_context(**_request(
+                        {"role": "user", "content": "do the task"},
+                        {"role": "assistant", "content": ""},
+                        {"role": "tool", "content": "some output"}))
         msgs = result["request"]["messages"]
         self.assertEqual(msgs[-1]["role"], "user")
         self.assertIn("# Workspace", msgs[-1]["content"])
         self.assertEqual(msgs[-2]["content"], "some output", "tool result untouched")
 
-    def test_workspace_context_skips_non_worker(self):
+    def test_per_call_context_skips_non_worker(self):
         mod = _plugin()
         with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "", "HERMES_KANBAN_WORKSPACE": "/tmp"}):
-            self.assertIsNone(mod._workspace_context(**_request({"role": "user", "content": "hi"})))
+            self.assertIsNone(mod._per_call_context(**_request({"role": "user", "content": "hi"})))
         with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
-            self.assertIsNone(mod._workspace_context(request={"messages": []}))
+            self.assertIsNone(mod._per_call_context(request={"messages": []}))
 
     def test_children_lookup_returns_ids_and_titles(self):
         mod = _plugin()
@@ -155,38 +236,37 @@ class WorkerGuidanceTests(unittest.TestCase):
         with patch.dict("sys.modules", {"hermes_cli.kanban_db": fake_kb,
                                        "hermes_cli.kanban_db_connect": fake_kbc}):
             result = mod._children("parent-1")
-        self.assertEqual(result, [("t_123456", "QA the change"), ("t_abcdef", "Release notes")])
+        self.assertEqual(result, CHILDREN)
 
     def test_child_guidance_lists_children_and_is_conditional(self):
+        """Child IDs/titles now arrive as per-call data, not frozen guidance."""
         mod = _plugin()
-        children = [("t_123456", "QA the change"), ("t_abcdef", "Release notes")]
-        with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
-            with patch.object(mod, "_children", return_value=[]):
-                no_children = mod.render(INFO)
-            with patch.object(mod, "_children", return_value=children):
-                with_children = mod.render(INFO)
-        for text in (no_children, with_children):
-            self.assertIn("kanban comments", text)
-            self.assertIn("kanban_complete", text)
-            self.assertIn("fixup", text)
-        self.assertTrue("kanban_show" not in no_children,
-                        "no-children prompt must not mention kanban_show at all")
-        self.assertIn("This task has child cards:", with_children)
-        self.assertIn("- t_123456: QA the change", with_children)
-        self.assertIn("- t_abcdef: Release notes", with_children)
-        self.assertIn("kanban_show(task_id=...)", with_children)
-        self.assertIn(" if ", with_children, "inspection must be conditional, not an order")
-        self.assertTrue("inspect them" not in with_children)
-        self.assertTrue("before choosing the terminal action" not in with_children)
-        self.assertIn("review/QA/release", with_children)
-        self.assertLess(len(no_children), 2000)
-        self.assertGreater(len(with_children), len(no_children))
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"HERMES_KANBAN_TASK": "task-1", "HERMES_KANBAN_WORKSPACE": tmp}
+            with patch.dict(os.environ, env):
+                with patch.object(mod, "_children", return_value=[]):
+                    no_children = mod._per_call_context(**_request({"role": "user", "content": "do the task"}))
+                with patch.object(mod, "_children", return_value=CHILDREN):
+                    with_children = mod._per_call_context(**_request({"role": "user", "content": "do the task"}))
+        left = no_children["request"]["messages"][-1]["content"]
+        right = with_children["request"]["messages"][-1]["content"]
+        self.assertTrue("kanban_show" not in left,
+                        "a childless call must not mention kanban_show at all")
+        self.assertIn("# Workspace", right)
+        self.assertIn("This task has child cards:", right)
+        self.assertIn("- t_123456: QA the change", right)
+        self.assertIn("- t_abcdef: Release notes", right)
+        self.assertIn("kanban_show(task_id=...)", right)
+        self.assertIn(" if ", right, "inspection must be conditional, not an order")
+        self.assertTrue("inspect them" not in right)
+        self.assertTrue("before choosing the terminal action" not in right)
+        self.assertIn("review/QA/release", right)
+        self.assertGreater(len(right), len(left))
 
     def test_worker_facing_text_is_silent_about_setup(self):
         mod = _plugin()
         with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
-            with patch.object(mod, "_children", return_value=[]):
-                text = mod.render(INFO)
+            text = mod.render(INFO)
         combined = ((ROOT / "SOUL.md").read_text(encoding="utf-8") + "\n" + text).lower()
         for forbidden in ("kanban_show()", "call `kanban_show`", "orient", "injected",
                           "first message", "$hermes_kanban_workspace", "cd "):
@@ -196,8 +276,10 @@ class WorkerGuidanceTests(unittest.TestCase):
 class _NullContext:
     def __init__(self, value):
         self.value = value
+
     def __enter__(self):
         return self.value
+
     def __exit__(self, *a):
         return False
 
