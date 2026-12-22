@@ -29,17 +29,26 @@ def _plugin():
     return mod
 
 
+def _request(*messages):
+    return {"request": {"model": "m", "messages": list(messages)}, "original_request": {}}
+
+
 class WorkerGuidanceTests(unittest.TestCase):
-    def test_register_uses_callable_system_prompt_section(self):
+    def test_register_section_and_per_call_middleware(self):
         mod = _plugin()
-        calls = []
-        ctx = type("Ctx", (), {"register_system_prompt_section": lambda self, *a, **kw: calls.append((a, kw))})()
+        sections, middleware = [], []
+        ctx = type("Ctx", (), {
+            "register_system_prompt_section": lambda self, *a, **kw: sections.append((a, kw)),
+            "register_middleware": lambda self, *a, **kw: middleware.append((a, kw)),
+        })()
         mod.register(ctx)
-        self.assertEqual(len(calls), 1)
-        args, kwargs = calls[0]
-        self.assertEqual(args[0], "task-worker.guidance")
-        self.assertTrue(callable(args[1]))
-        self.assertEqual(kwargs.get("position"), "after_memory")
+        self.assertEqual(len(sections), 1)
+        self.assertEqual(sections[0][0][0], "task-worker.guidance")
+        self.assertTrue(callable(sections[0][0][1]))
+        self.assertEqual(sections[0][1].get("position"), "after_memory")
+        self.assertEqual(len(middleware), 1)
+        self.assertEqual(middleware[0][0][0], "llm_request")
+        self.assertTrue(callable(middleware[0][0][1]))
 
     def test_no_guidance_outside_a_worker(self):
         mod = _plugin()
@@ -59,43 +68,81 @@ class WorkerGuidanceTests(unittest.TestCase):
         self.assertIn("kanban comments", text)
         self.assertTrue("kanban_show" not in text)
 
-    def test_workspace_snapshot_is_injected_unconditionally(self):
-        # A predictable knowledge gap: `pwd && ls -la` cost a whole tool call
-        # in the hello-world transcript. Code should answer it at assembly time.
+    def test_workspace_snapshot_is_bounded_data(self):
         mod = _plugin()
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "hello.py").write_text("print('hi')")
             Path(tmp, "src").mkdir()
-            with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
-                with patch.object(mod, "_children", return_value=[]):
-                    text = mod.render(dict(INFO, cwd=tmp))
-        self.assertIn("# Workspace", text)
-        self.assertIn(tmp, text)
-        self.assertIn("`hello.py`", text)
-        self.assertIn("`src`", text)
-        self.assertIn("dir", text)
-        self.assertTrue("kanban_show" not in text)
-        for forbidden in ("pwd", "ls -la", "cd "):
-            self.assertTrue(forbidden not in text, f"snapshot must be data, not a command ({forbidden})")
-
-    def test_empty_workspace_snapshot(self):
-        mod = _plugin()
-        with tempfile.TemporaryDirectory() as tmp:
-            with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
-                with patch.object(mod, "_children", return_value=[]):
-                    text = mod.render(dict(INFO, cwd=tmp))
-        self.assertIn("empty", text)
-
-    def test_workspace_snapshot_is_bounded(self):
-        mod = _plugin()
+            text = mod._workspace_snapshot(tmp)
+            self.assertIn("# Workspace", text)
+            self.assertIn(tmp, text)
+            self.assertIn("`hello.py`", text)
+            self.assertIn("`src`", text)
+            self.assertIn("dir", text)
+            for forbidden in ("pwd", "ls -la", "cd ", "kanban_show"):
+                self.assertTrue(forbidden not in text, f"snapshot must be data ({forbidden})")
+        self.assertIn("empty", mod._workspace_snapshot(tempfile.mkdtemp()))
         with tempfile.TemporaryDirectory() as tmp:
             for i in range(60):
                 Path(tmp, f"file{i:03d}.txt").write_text("x")
+            text = mod._workspace_snapshot(tmp)
+        self.assertIn("more", text)
+        self.assertLess(len(text), 1300)
+
+    def test_section_excludes_workspace_data(self):
+        # Workspace data is per-call; the frozen section must not duplicate it.
+        mod = _plugin()
+        with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
                 with patch.object(mod, "_children", return_value=[]):
                     text = mod.render(dict(INFO, cwd=tmp))
-        self.assertIn("more", text)
-        self.assertLess(len(text), 2600)
+        self.assertTrue("# Workspace" not in text)
+        self.assertIn("kanban comments", text)
+
+    def test_workspace_context_refreshes_each_call(self):
+        """Dispatcher-style injection: fresh data on every API call, not a frozen block."""
+        mod = _plugin()
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "a.txt").write_text("a")
+            env = {"HERMES_KANBAN_TASK": "task-1", "HERMES_KANBAN_WORKSPACE": tmp}
+            with patch.dict(os.environ, env):
+                first = mod._workspace_context(**_request({"role": "user", "content": "do the task"}))
+                self.assertIsInstance(first, dict)
+                first_request = first["request"]
+                tail = first_request["messages"][-1]
+                self.assertEqual(tail["role"], "user")
+                self.assertEqual(tail["content"].count("do the task"), 1, "no accumulation")
+                self.assertIn("# Workspace", tail["content"])
+                self.assertIn("`a.txt`", tail["content"])
+                self.assertTrue("`b.txt`" not in tail["content"])
+                for forbidden in ("pwd", "ls -la", "cd "):
+                    self.assertTrue(forbidden not in tail["content"])
+                # A second call with the same request sees the changed workspace.
+                Path(tmp, "b.txt").write_text("b")
+                second = mod._workspace_context(**_request({"role": "user", "content": "do the task"}))
+                second_content = second["request"]["messages"][-1]["content"]
+                self.assertIn("`b.txt`", second_content)
+                self.assertEqual(second_content.count("# Workspace"), 1, "no accumulation")
+
+    def test_workspace_context_on_tool_turn(self):
+        mod = _plugin()
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1", "HERMES_KANBAN_WORKSPACE": tmp}):
+                result = mod._workspace_context(**_request(
+                    {"role": "user", "content": "do the task"},
+                    {"role": "assistant", "content": ""},
+                    {"role": "tool", "content": "some output"}))
+        msgs = result["request"]["messages"]
+        self.assertEqual(msgs[-1]["role"], "user")
+        self.assertIn("# Workspace", msgs[-1]["content"])
+        self.assertEqual(msgs[-2]["content"], "some output", "tool result untouched")
+
+    def test_workspace_context_skips_non_worker(self):
+        mod = _plugin()
+        with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "", "HERMES_KANBAN_WORKSPACE": "/tmp"}):
+            self.assertIsNone(mod._workspace_context(**_request({"role": "user", "content": "hi"})))
+        with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
+            self.assertIsNone(mod._workspace_context(request={"messages": []}))
 
     def test_children_lookup_returns_ids_and_titles(self):
         mod = _plugin()
