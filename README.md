@@ -39,6 +39,11 @@ few lines of identity, four toolsets, and the task context already in front of t
      "if a child's role could change your terminal action", with the review/QA/release handoff
      as the why. Code provides the data; the model decides whether to look. `build_worker_context`
      has no child IDs, so this is the only way to know.
+   - every worker session → a bounded `# Workspace` block (path plus top-level names, types and
+     sizes from `session_info['cwd']`). Unconditional by design: `pwd && ls -la` was a predictable
+     knowledge gap the hello-world worker filled with a whole tool call. A short, stale-by-construction
+     fact is cheaper on average than a discovery round-trip. Names/sizes only, no contents or recursion,
+     capped at 30 entries and 1200 chars.
 
    Plugin sections are bounded (`max_chars` 4000), sorted by ID, frozen for the session, and
    placed at `after_memory` in the volatile tier (`agent/system_prompt.py`). They cannot replace

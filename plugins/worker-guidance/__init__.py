@@ -5,8 +5,13 @@ cards exist, and therefore whether `kanban_show` is ever mentioned at all.
 """
 from __future__ import annotations
 
+import os
+
 PROFILE = "task-worker"
 SECTION_ID = "task-worker.guidance"
+_WORKSPACE_ENTRY_LIMIT = 30
+_WORKSPACE_CHAR_LIMIT = 1200
+_WORKSPACE_NAME_LIMIT = 80
 
 _BASE = (
     "# Task worker\n\n"
@@ -31,6 +36,50 @@ _CHILD_NOTE_TAIL = (
     "sticky-block for review-required or request same-card review as well. Otherwise finishing "
     "your own card is enough."
 )
+
+
+def _workspace_snapshot(cwd: str) -> str:
+    """Bounded top-level workspace listing, assembled at session start.
+
+    Unconditional by design: a short, stale-by-construction fact beats a
+    round-trip the model spends discovering it. Names and sizes only — no
+    contents, no recursion, no commands.
+    """
+    cwd = (cwd or "").strip()
+    if not cwd:
+        return ""
+    head = "\n\n# Workspace\n`" + cwd + "`\n"
+    try:
+        with os.scandir(cwd) as it:
+            entries = []
+            for entry in it:
+                try:
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                    size = None if is_dir else entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    is_dir, size = False, None
+                name = entry.name[:_WORKSPACE_NAME_LIMIT]
+                if len(entry.name) > _WORKSPACE_NAME_LIMIT:
+                    name += "…"
+                entries.append((name, is_dir, size))
+    except OSError:
+        return head + "not listable"
+    entries.sort(key=lambda e: e[0])
+    if not entries:
+        return head + "empty"
+    lines, used = [], len(head)
+    for name, is_dir, size in entries[:_WORKSPACE_ENTRY_LIMIT]:
+        detail = f", {size} B" if size is not None else ""
+        line = f"- `{name}` ({'dir' if is_dir else 'file'}{detail})"
+        if used + len(line) + 1 > _WORKSPACE_CHAR_LIMIT:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    if not lines:
+        lines = [f"- … {len(entries)} entries, listing truncated"]
+    elif len(entries) > len(lines):
+        lines.append(f"- … {len(entries) - len(lines)} more")
+    return head + "\n".join(lines)
 
 
 def _children(task_id: str) -> list[tuple[str, str]]:
@@ -65,7 +114,8 @@ def render(session_info) -> str:
         children = _children(task_id)
     except Exception:
         children = []  # fail open: no child clause, no lookup instruction
-    return _BASE + (_children_clause(children) if children else "")
+    return (_BASE + _workspace_snapshot(str(session_info.get("cwd") or ""))
+            + (_children_clause(children) if children else ""))
 
 
 def register(ctx):

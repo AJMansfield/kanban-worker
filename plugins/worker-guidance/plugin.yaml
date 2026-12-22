@@ -1,6 +1,6 @@
 name: worker-guidance
 version: "0.1.0"
-description: "Conditional, integrated git+kanban guidance for the task-worker profile. Registers one cache-safe system-prompt section whose callable decides what to include: child cards are listed as data and inspection is offered conditionally, only when children exist. No tools, hooks, network or credentials."
+description: "Conditional, integrated git+kanban guidance for the task-worker profile. Registers one cache-safe system-prompt section whose callable assembles a bounded workspace snapshot and lists child cards as data; inspection is offered conditionally, only when children exist. No tools, hooks, network or credentials."
 author: Hermes Agent
 provides_tools: []
 provides_hooks: []
