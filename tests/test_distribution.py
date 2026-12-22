@@ -89,6 +89,20 @@ class DistributionTests(unittest.TestCase):
                        '_help_guidance_slot is not None'):
             self.assertIn(marker, patch, "core trim patch is missing a gate")
 
+    def test_config_gates_the_prefill_provider(self):
+        cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["agent"]["kanban_prefill_provider"], "worker-guidance")
+
+    def test_core_prefill_patch_is_shipped(self):
+        patch = (ROOT / "patches" / "kanban-prefill.patch").read_text(encoding="utf-8")
+        for marker in ("def _kanban_prefill(task, cwd):",
+                       "kanban_prefill_provider",
+                       "config['prefill_messages_file'] = prefill_path",
+                       "prefill_messages(task.id, cwd)",
+                       "policy = kanban_launch_policy(task, cwd, config, private)"):
+            self.assertIn(marker, patch, "prefill patch is missing its claim-time hook")
+        self.assertNotIn("prompt_builder", patch, "the hook must not edit prompt text")
+
     def test_dispatcher_owns_cwd(self):
         # Guard: deleting the cd instruction is only safe while code still sets it.
         root = _source_root()
