@@ -1,0 +1,88 @@
+--- a/agent/agent_init.py
++++ b/agent/agent_init.py
+@@ -1233,7 +1233,8 @@
+     # Default-on boolean gates: anti-stall guards (notice-only), universal guidance toggles
+     # (ALL models, unlike enforcement), the local toolchain probe, Bot Mode protocol section.
+     for _key in (
+         "stall_guards", "task_completion_guidance", "parallel_tool_call_guidance",
+-        "environment_probe", "bot_mode_protocol",
++        "environment_probe", "bot_mode_protocol", "hermes_agent_help_guidance",
++        "wsl_environment_hint",
+     ):
+         setattr(agent, f"_{_key}", bool(_agent_section.get(_key, True)))
+--- a/agent/system_prompt.py
++++ b/agent/system_prompt.py
+@@ -632,6 +632,8 @@
+     # Steering only lands inside tool results, so only reachable with tools. A one-shot has nobody to
+     # steer it, and a cron agent is never in any live-session map a steer is routed through: teaching
+     # either the trusted marker only gives the model a format to imitate and then obey (#82877).
+     from agent.oneshot_footprint import agent_is_oneshot
+-    if getattr(agent, "platform", None) != "cron" and not agent_is_oneshot(agent):
++    # An unattended kanban worker has no live steer channel either: teaching the marker
++    # only gives the model a format to imitate and obey.
++    if getattr(agent, "platform", None) not in ("cron", "kanban") and not agent_is_oneshot(agent):
+         parts.append(STEER_CHANNEL_NOTE)
+@@ -820,12 +822,15 @@
+     stable_parts, _soul_loaded = _identity_parts(agent, _ctx_len)
+     # The skill_view() pointer dangles without skill tools OR without the
+     # hermes-agent skill installed, so the variant is chosen after the skills
+     # index is built; this slot holds its position.
+-    _help_guidance_slot = len(stable_parts)
+-    stable_parts.append(HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS)
++    _help_guidance_slot = None
++    if getattr(agent, "_hermes_agent_help_guidance", True):
++        _help_guidance_slot = len(stable_parts)
++        stable_parts.append(HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS)
+     stable_parts.extend(_guidance_parts(agent))
+     skills_prompt = _skills_prompt(agent)
+     # Skill-pointer variant requires BOTH skill_view AND the hermes-agent skill
+     # in the rendered index (pure string check — inherits the index's stability).
+-    if "skill_view" in (agent.valid_tool_names or set()) and "- hermes-agent:" in skills_prompt:
++    if (_help_guidance_slot is not None and "skill_view" in (agent.valid_tool_names or set())
++            and "- hermes-agent:" in skills_prompt):
+         stable_parts[_help_guidance_slot] = HERMES_AGENT_HELP_GUIDANCE
+@@ -836,5 +841,6 @@
+     # Coding posture: the operating brief stays in the stable prefix. The
+     # environment block contains the current cwd/backend and belongs after
+     # project context, not ahead of a large shared AGENTS.md block.
+-    environment_hints = _pb.build_environment_hints()
++    environment_hints = _pb.build_environment_hints(
++        wsl_hint=getattr(agent, "_wsl_environment_hint", True))
+     coding_prefix_parts, coding_workspace_parts, coding_trailing_parts = _coding_parts(agent)
+--- a/agent/prompt_builder.py
++++ b/agent/prompt_builder.py
+@@ -1030,15 +1030,16 @@
+ 
+ 
+-def build_environment_hints() -> str:
++def build_environment_hints(*, wsl_hint: bool = True) -> str:
+     """Execution-environment block: local backends get host OS/home/cwd; remote/sandbox
+     backends get ONLY the backend's own state (the agent's tools cannot touch the host).
+-    WSL and embedder hints are appended."""
++    WSL and embedder hints are appended; wsl_hint=False suppresses the /mnt/<drive>
++    paragraph for container-bound workers that cannot reach the Windows host."""
+     backend = (_tenv_read("TERMINAL_ENV") or "local").strip().lower()
+     is_remote_backend = backend in _REMOTE_TERMINAL_BACKENDS or _plugin_backend_is_remote(backend)
+     hints = [_remote_backend_hint(backend)] if is_remote_backend else _local_host_hints()
+     # A host-placed Bot Screen is only reachable from a local backend (a sandboxed terminal cannot
+     # open windows on the gateway host), and a sandbox-placed one is the sandbox probe's business.
+     if not is_remote_backend:
+         hints.append(_bot_screen_hint())
+-    hints += [WSL_ENVIRONMENT_HINT] if is_wsl() else []
++    hints += [WSL_ENVIRONMENT_HINT] if wsl_hint and is_wsl() else []
+     return "\n\n".join(h for h in (*hints, _embedder_environment_hint()) if h)
+--- a/hermes_cli/config_defaults.py
++++ b/hermes_cli/config_defaults.py
+@@ -172,6 +172,12 @@
+         # Kanban lifecycle guidance for dispatcher-owned workers. False lets an agent
+         # definition supply its own integrated guidance instead.
+         "kanban_guidance": True,
++        # Hermes Agent docs/help pointer in the system prompt. False for agent
++        # definitions with their own operator/help path (or none).
++        "hermes_agent_help_guidance": True,
++        # WSL /mnt/<drive> host-filesystem paragraph. False for container-bound
++        # workers whose permissions do not reach the Windows host.
++        "wsl_environment_hint": True,
+         # Toolchain probe: surfaces Python/pip/uv/PEP-668 state in the system prompt only when
+         # something non-default is detected (no pip module, pip/python mismatch, PEP 668 without
+         # uv); zero tokens when clean. Skipped for docker/modal/ssh backends (own probe).

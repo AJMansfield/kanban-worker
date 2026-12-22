@@ -25,7 +25,16 @@ memory:
   provider: ''
 agent:
   reasoning_effort: low
-  # Opt out of core's KANBAN_GUIDANCE; the profile ships its own (see below).
+  # Config-only trims: no universal guidance blocks, no toolchain probe.
+  task_completion_guidance: false
+  parallel_tool_call_guidance: false
+  environment_probe: false
+  # Core gates added by patches/worker-prompt-trim.patch: no Hermes docs/help
+  # pointer (irrelevant to a worker), no WSL /mnt/<drive> host-filesystem hint
+  # (this worker is container-bound and must not reach for Windows files).
+  hermes_agent_help_guidance: false
+  wsl_environment_hint: false
+  # Opt out of core's KANBAN_GUIDANCE; SOUL.md owns the worker lifecycle rules.
   # Needs patches/kanban-guidance-gate.patch applied to the Hermes source tree.
   kanban_guidance: false
 plugins:

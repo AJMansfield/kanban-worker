@@ -1,6 +1,6 @@
 name: worker-guidance
 version: "0.1.0"
-description: "Integrated git+kanban rules for the task-worker profile: one cache-safe system-prompt section for session-stable rules, and an llm_request middleware that refreshes bounded workspace, git-state and child-card data on every API call, dispatcher-style. No tools, hooks, network or credentials."
+description: "Per-call context for the task-worker profile: one llm_request middleware refreshing bounded workspace, git-state and child-card data on every API call, dispatcher-style. No system-prompt section (SOUL.md owns the rules), no tools, hooks, network or credentials."
 author: Hermes Agent
 provides_tools: []
 provides_hooks: []

@@ -22,25 +22,26 @@ few lines of identity, four toolsets, and the task context already in front of t
    pins the working directory (`cwd = task.workspace_path` → `TERMINAL_CWD` in
    `gateway/session_policy.py::build_policy` → `agent/runtime_cwd.py::resolve_agent_cwd`). No
    worker-facing text mentions any of it. `tests/test_distribution.py` guards the cwd ownership.
-4. **A config gate replaces prompt-text surgery.** There is no prompt-assembly override API, and
-   `KANBAN_GUIDANCE` has no config switch. `patches/kanban-guidance-gate.patch` adds one:
-   `agent.kanban_guidance` (default `True`), read in `_apply_agent_section` so the
-   dispatcher worker's frozen config snapshot controls it too. The profile sets it to `false` in
-   `config.yaml`. `scripts/apply-core-gate.py` applies the patch idempotently (`--check` by
-   default). Nothing in the patch edits guidance text.
-5. **Profile-owned guidance.** `plugins/worker-guidance` registers one cache-safe
-   system-prompt section via `ctx.register_system_prompt_section(...)`. Its callable receives the
-   session-info mapping, runs once per session, and returning `""` omits the section entirely
-   (`hermes_cli/plugins_dispatch.py::_render_prompt_section_text`). Code therefore decides:
-   - non-worker sessions → no guidance;
-   - worker sessions → the integrated git+kanban rules only. No board read, no facts, no
-     `kanban_show` mention: anything that can change during the run belongs in item 6.
-
-   Plugin sections are bounded (`max_chars` 4000), sorted by ID, frozen for the session, and
-   placed at `after_memory` in the volatile tier (`agent/system_prompt.py`). They cannot replace
-   core content — hence the config gate above. Distributions ship plugins because
+4. **Config gates replace prompt-text surgery.** There is no prompt-assembly override API, and
+   several core prompt blocks had no config switch. Two checked-in patches add them:
+   `patches/kanban-guidance-gate.patch` adds `agent.kanban_guidance` (default `True`);
+   `patches/worker-prompt-trim.patch` adds `agent.hermes_agent_help_guidance` and
+   `agent.wsl_environment_hint` (both default `True`), excludes `platform == "kanban"` from
+   `STEER_CHANNEL_NOTE` alongside the existing cron/oneshot exclusions, and threads the WSL gate
+   through `build_environment_hints()`. Gates are read in `_apply_agent_section`, so the
+   dispatcher worker's frozen config snapshot controls them. `scripts/apply-core-gate.py`
+   applies both patches idempotently (`--check` by default). Neither patch edits guidance text.
+   `config.yaml` sets them to `false` and also turns off the existing
+   `task_completion_guidance`, `parallel_tool_call_guidance` and `environment_probe` gates —
+   those three are pure config, no core change.
+5. **SOUL.md is the only worker-facing prose.** `plugins/worker-guidance` registers **no**
+   `register_system_prompt_section`: a frozen `# Task worker` section duplicated SOUL.md's
+   lifecycle rules and carried git-workflow instructions into every worker's prompt. The
+   workflow document stays an on-demand skill in the default profile. The plugin registers only
+   the `llm_request` middleware (item 6); distributions ship plugins because
    `distribution_owned` accepts arbitrary paths, discovery scans `<home>/plugins` (the profile
-   dir), and `plugins.enabled` opts them in.
+   dir), and `plugins.enabled` opts them in. Code owns every remaining decision, so there is no
+   `hermes-plugin-sections` wrapper in the prompt at all.
 6. **Fresh, dispatcher-style context on every call.** A directory listing frozen into the system
    prompt goes stale the moment the worker writes a file; the same is true of git state and child
    cards. The plugin registers `ctx.register_middleware("llm_request", _per_call_context)`; core
@@ -69,9 +70,10 @@ few lines of identity, four toolsets, and the task context already in front of t
 distribution.yaml              profile distribution manifest
 config.yaml                    minimal profile config (installed)
 SOUL.md                        minimal worker instructions (installed)
-plugins/worker-guidance/       conditional guidance plugin (installed)
+plugins/worker-guidance/       per-call context plugin (installed)
 patches/kanban-guidance-gate.patch  adds agent.kanban_guidance to Hermes core
-scripts/install.sh             install the profile + apply the core gate
+patches/worker-prompt-trim.patch     adds docs/WSL gates + kanban steering exclusion
+scripts/install.sh             install the profile + apply both core patches
 scripts/apply-core-gate.py     idempotent patch application (--check / --apply)
 tests/                         validates manifest, config, plugin and patch against live Hermes
 README.md, AGENTS.md           development content (never installed into the profile)
@@ -106,21 +108,23 @@ hermes kanban create --title ... --assignee task-worker ...
 ```
 
 The tests resolve the tool surface with Hermes' own `tools/toolsets.py`, run `plan_install` on
-this directory, apply the core gate to scratch copies of `agent/agent_init.py` and
-`hermes_cli/config_defaults.py`, and exercise the plugin's callable with fake session-info and
-mocked child IDs. They never write to the live install or the board.
+this directory, apply both core patches to scratch copies, and exercise the plugin's per-call
+middleware with fake requests and mocked child IDs. They never write to the live install or the
+board.
 
 ## Status
 
-Verified end-to-end. The `task-worker` profile is installed; the core gate patch is
-applied both to `/home/hermes/hermes-agent` and to the install workspace the `hermes` launcher
-actually imports, so `agent.kanban_guidance: false` takes effect for dispatched workers.
-A hello-world card (`t_b10fc0e3`) completed with the profile-owned `# Task worker` section in
-its stored system prompt and no `# Kanban task execution protocol` block; its final assistant
-message also reflects the per-call workspace context, so the plugin and its `llm_request`
-middleware both ran in a real worker. Next: dispatch a card with child tasks to exercise the
-conditional `kanban_show` guidance end-to-end, and trim the config-gated guidance blocks
-identified in the transcript review.
+Verified end-to-end. The `task-worker` profile is installed; both core patches are applied to
+`/home/hermes/hermes-agent` and to the install workspace the launcher actually imports. A
+hello-world card (`t_9c7a3c46`) completed with a **1479-char** stored system prompt, down from
+5723 before the trim: no Hermes docs/help pointer, no `# Task worker` plugin section, no
+mid-turn steering note, no Windows host-filesystem paragraph, and no config-gated
+`Finishing the job` / `Parallel tool calls` / Python-toolchain blocks. `hermes -p task-worker
+prompt-size` reports 2610 chars (was 4828). The `llm_request` middleware is still registered;
+the real-chain probes still show all three fresh blocks. The worker still spent its first turn on
+`kanban_show` + `pwd && ls -la` — the former is invited by the `kanban_show` schema, and is the
+next cut. Next: dispatch a card with child tasks to exercise the conditional `kanban_show`
+guidance end-to-end.
 
 ## Troubleshooting a dispatch that never completes
 

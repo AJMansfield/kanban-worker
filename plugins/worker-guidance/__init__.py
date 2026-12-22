@@ -1,8 +1,9 @@
-"""Session-stable rules plus fresh, code-owned per-call context for task workers.
+"""Fresh, code-owned per-call context for task workers.
 
-Code owns every decision here: which sessions get guidance, whether a workspace
-is a git worktree, whether child cards exist, and therefore which facts (and
-which tool name) ever reach the model.
+Worker identity and lifecycle rules live in SOUL.md; there is deliberately no
+system-prompt section here. Code owns every decision: which sessions get context,
+whether a workspace is a git worktree, whether child cards exist, and therefore
+which facts (and which tool name) ever reach the model.
 """
 from __future__ import annotations
 
@@ -10,8 +11,6 @@ import os
 import subprocess
 from pathlib import Path
 
-PROFILE = "task-worker"
-SECTION_ID = "task-worker.guidance"
 _WORKSPACE_ENTRY_LIMIT = 30
 _WORKSPACE_CHAR_LIMIT = 1200
 _WORKSPACE_NAME_LIMIT = 80
@@ -19,23 +18,6 @@ _GIT_ENTRY_LIMIT = 30
 _GIT_CHAR_LIMIT = 1200
 _GIT_TIMEOUT_S = 3
 _CONTEXT_CHAR_LIMIT = 4000
-
-_BASE = (
-    "# Task worker\n\n"
-    "Git: short topic branches, one logical change, micro-commits. Test commits before "
-    "implementation commits in history; prove each red on an isolated `git worktree` checkout "
-    "of the red commit, failing for the intended reason. Prototypes may inform test selection, "
-    "not the red. Corrections and contained refactors are fixups folded with "
-    "`rebase -i --autosquash`; refactors that expand what the diff touches get standalone "
-    "commits. LKML-style messages: imperative subject, blank line, why-body, honest trailers.\n\n"
-    "Keep kanban comments as durable memory — short decisions, evidence "
-    "(`command` → `result`), commit/series state, blockers at checkpoints. "
-    "`kanban_heartbeat(note=...)` on long runs, at least hourly. `kanban_block(kind=..., "
-    "reason=...)` only for genuine external blockers. Finish with `kanban_complete` "
-    "(summary + metadata), or `kanban_request_review` when this card needs review first. "
-    "Don't scope-creep: `kanban_create` a child for follow-up work. Flag collision hotspots "
-    "with a `hotspot: <path>` comment."
-)
 
 _CHILD_NOTE_TAIL = (
     "\n\nInspect these with `kanban_show(task_id=...)` if a child's role could change your "
@@ -157,18 +139,6 @@ def _children_clause(children: list[tuple[str, str]]) -> str:
     return "\n\nThis task has child cards:\n" + lines + _CHILD_NOTE_TAIL
 
 
-def render(session_info) -> str:
-    """Render once per session: stable rules only. Empty means omit the section."""
-    if str(session_info.get("profile_name") or "") != PROFILE:
-        return ""
-    # Core's single identity predicate: agent.session_id is a `local-...`
-    # conversation id, not the task id, and delegate children must not inherit it.
-    from agent.delegation_context import owned_kanban_task
-    if not owned_kanban_task():
-        return ""
-    return _BASE
-
-
 def _child_block(task_id: str) -> str:
     try:
         children = _children(task_id)
@@ -229,5 +199,6 @@ def _per_call_context(**kw):
 
 
 def register(ctx):
-    ctx.register_system_prompt_section(SECTION_ID, render, position="after_memory")
+    # No system-prompt section: SOUL.md already owns the worker's rules, and a
+    # second copy in the frozen prefix is pure redundancy.
     ctx.register_middleware("llm_request", _per_call_context)
