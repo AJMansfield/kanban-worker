@@ -39,11 +39,10 @@ _CHILD_NOTE_TAIL = (
 
 
 def _workspace_snapshot(cwd: str) -> str:
-    """Bounded top-level workspace listing, assembled at session start.
+    """Bounded top-level workspace listing, assembled at request time.
 
-    Unconditional by design: a short, stale-by-construction fact beats a
-    round-trip the model spends discovering it. Names and sizes only — no
-    contents, no recursion, no commands.
+    Names and sizes only — no contents, no recursion, no commands. Cheap
+    enough to recompute on every API call so the data never goes stale.
     """
     cwd = (cwd or "").strip()
     if not cwd:
@@ -114,9 +113,47 @@ def render(session_info) -> str:
         children = _children(task_id)
     except Exception:
         children = []  # fail open: no child clause, no lookup instruction
-    return (_BASE + _workspace_snapshot(str(session_info.get("cwd") or ""))
-            + (_children_clause(children) if children else ""))
+    return _BASE + (_children_clause(children) if children else "")
+
+
+def _workspace_context(**kw):
+    """llm_request middleware: dispatcher-style per-call context injection.
+
+    Core calls apply_llm_request_middleware on every API call with a deep-copied
+    provider payload (agent/turn_api_request.py:169). Rebuilding the bounded
+    listing here keeps it current after the worker edits files, and appending to
+    the request tail keeps the cached system-prompt prefix untouched. Only the
+    copy is rewritten, so nothing accumulates in the stored conversation.
+    """
+    from agent.delegation_context import owned_kanban_task
+    if not owned_kanban_task():
+        return None
+    request = kw.get("request")
+    if not isinstance(request, dict):
+        return None
+    messages = request.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return None
+    cwd = (os.environ.get("HERMES_KANBAN_WORKSPACE") or "").strip()
+    if not cwd:
+        try:
+            from agent.runtime_cwd import resolve_context_cwd
+            cwd = str(resolve_context_cwd() or "")
+        except Exception:
+            cwd = ""
+    block = _workspace_snapshot(cwd).strip()
+    if not block:
+        return None
+    last = messages[-1]
+    if isinstance(last, dict) and last.get("role") == "user" and isinstance(last.get("content"), str):
+        updated = dict(last)
+        updated["content"] = updated["content"] + "\n\n" + block
+        out = messages[:-1] + [updated]
+    else:
+        out = messages + [{"role": "user", "content": block}]
+    return {"request": {**request, "messages": out}, "source": "worker-guidance.workspace"}
 
 
 def register(ctx):
     ctx.register_system_prompt_section(SECTION_ID, render, position="after_memory")
+    ctx.register_middleware("llm_request", _workspace_context)

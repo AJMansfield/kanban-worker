@@ -39,17 +39,22 @@ few lines of identity, four toolsets, and the task context already in front of t
      "if a child's role could change your terminal action", with the review/QA/release handoff
      as the why. Code provides the data; the model decides whether to look. `build_worker_context`
      has no child IDs, so this is the only way to know.
-   - every worker session → a bounded `# Workspace` block (path plus top-level names, types and
-     sizes from `session_info['cwd']`). Unconditional by design: `pwd && ls -la` was a predictable
-     knowledge gap the hello-world worker filled with a whole tool call. A short, stale-by-construction
-     fact is cheaper on average than a discovery round-trip. Names/sizes only, no contents or recursion,
-     capped at 30 entries and 1200 chars.
 
    Plugin sections are bounded (`max_chars` 4000), sorted by ID, frozen for the session, and
    placed at `after_memory` in the volatile tier (`agent/system_prompt.py`). They cannot replace
    core content — hence the config gate above. Distributions ship plugins because
    `distribution_owned` accepts arbitrary paths, discovery scans `<home>/plugins` (the profile
    dir), and `plugins.enabled` opts them in.
+6. **Fresh workspace data, dispatcher-style.** A directory listing frozen into the system prompt
+   goes stale the moment the worker writes a file. The same plugin registers
+   `ctx.register_middleware("llm_request", ...)`; core calls `apply_llm_request_middleware`
+   on every API call with a deep-copied provider payload
+   (`agent/turn_api_request.py:169`), so the listing is rebuilt each call from
+   `HERMES_KANBAN_WORKSPACE` (fallback `resolve_context_cwd()`). It is appended to the request
+   tail as a trailing user message — the same shape as the dispatcher's per-task `context['context']`
+   injection — leaving the cached system-prompt prefix untouched. Only the copy is rewritten, so
+   nothing accumulates in the stored conversation. Bounded: top-level names/types/sizes only,
+   30 entries, 1200 chars, no commands. Gated on `owned_kanban_task()`.
 
 ## Layout
 
