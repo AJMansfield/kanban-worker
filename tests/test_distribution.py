@@ -2,10 +2,8 @@
 """Validate the task-worker distribution against Hermes' own code. No live writes."""
 from __future__ import annotations
 
-import importlib.util
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,10 +11,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 import hermes_yaml as yaml  # noqa: E402  (Hermes' own YAML front end)
-_spec = importlib.util.spec_from_file_location("agp", ROOT / "scripts" / "apply-guidance-patch.py")
-_agp = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_agp)
-OLD, NEW, REL = _agp.OLD, _agp.NEW, _agp.REL
+
+# The worker-facing prompt must be silent about orientation: mentioning the
+# tool or the injection is what makes the agent reach for the tool.
+ORIENT_PHRASE = "Call `kanban_show()` first"
+ORIENT_STEP = '"1. **Orient.**'
+PATCHED_FIRST_STEP = '"1. **Work inside the workspace.**'
 
 
 class DistributionTests(unittest.TestCase):
@@ -36,7 +36,7 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(plan.manifest.name, "task-worker")
         self.assertEqual(plan.target_dir.name, "task-worker")
         self.assertFalse(plan.has_cron)
-        self.assertFalse(plan.preserves_config)
+        self.assertEqual(plan.preserves_config, plan.existing)
 
     def test_config_and_tool_surface(self):
         import tools.toolsets as ts
@@ -51,21 +51,21 @@ class DistributionTests(unittest.TestCase):
         for heavy in ("web_search", "browser_cdp", "session_search", "image_gen", "computer_use"):
             self.assertNotIn(heavy, names)
 
-    def test_soul_is_minimal_and_assumes_injected_context(self):
-        soul = (ROOT / "SOUL.md").read_text(encoding="utf-8")
+    def test_soul_is_minimal_and_silent_about_orientation(self):
+        soul = (ROOT / "SOUL.md").read_text(encoding="utf-8").lower()
         self.assertLess(len(soul), 1200, "SOUL.md must stay minimal")
-        self.assertNotIn("call kanban_show", soul.lower())
-        self.assertIn("injected into your first message", soul)
-        self.assertIn("kanban comments", soul)
+        for forbidden in ("kanban_show", "injected", "ground truth", "lookup", "orient", "first message"):
+            self.assertTrue(forbidden not in soul, f"SOUL.md must not explain orientation ({forbidden})")
+        self.assertTrue("kanban comments" in soul)
 
-    def test_patch_applies(self):
+    def test_patch_removes_the_orientation_step(self):
         patch = (ROOT / "patches" / "kanban-guidance.patch").read_text(encoding="utf-8")
-        source = Path("/home/hermes/hermes-agent") / REL
+        source = Path("/home/hermes/hermes-agent") / "agent/prompt_builder.py"
         if not source.is_file():  # installed-workspace fallback
             import hermes_cli
-            source = Path(hermes_cli.__file__).resolve().parent / REL
+            source = Path(hermes_cli.__file__).resolve().parent / "agent/prompt_builder.py"
         with tempfile.TemporaryDirectory() as tmp:
-            staged = Path(tmp) / REL
+            staged = Path(tmp) / "agent/prompt_builder.py"
             staged.parent.mkdir(parents=True)
             shutil.copyfile(source, staged)
             check = subprocess.run(["git", "apply", "--check", "-"], input=patch, text=True,
@@ -75,8 +75,12 @@ class DistributionTests(unittest.TestCase):
                                      capture_output=True, cwd=tmp)
             self.assertEqual(applied.returncode, 0, applied.stderr)
             result = staged.read_text(encoding="utf-8")
-            self.assertIn(NEW, result)
-            self.assertNotIn(OLD, result)
+            self.assertTrue(ORIENT_PHRASE not in result, "patched guidance still asks for the initial call")
+            self.assertTrue(ORIENT_STEP not in result, "patched guidance still has an Orient step")
+            self.assertTrue(PATCHED_FIRST_STEP in result, "lifecycle should start at the workspace step")
+            self.assertTrue('"the task context lists child IDs' in result)
+            self.assertTrue("`kanban_show()` lists child IDs" not in result)
+            self.assertTrue('"6. **Flag collision hotspots' in result, "lifecycle should be renumbered")
 
 
 if __name__ == "__main__":
