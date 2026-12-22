@@ -12,13 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 import hermes_yaml as yaml  # noqa: E402  (Hermes' own YAML front end)
 
-# The worker-facing prompt must be silent about setup: mentioning the tool,
-# the injection, or the cwd is what makes the agent reach for them.
-ORIENT_PHRASE = "Call `kanban_show()` first"
-ORIENT_STEP = '"1. **Orient.**'
-WORKSPACE_STEP = '"1. **Work inside the workspace.**'
-CD_INSTRUCTION = "cd $HERMES_KANBAN_WORKSPACE"
-PATCHED_FIRST_STEP = '"1. **Heartbeat on long operations.**'
+GATE_PATCH = ROOT / "patches" / "kanban-guidance-gate.patch"
+CORE_FILES = ("agent/agent_init.py", "hermes_cli/config_defaults.py")
 
 
 def _source_root() -> Path:
@@ -35,7 +30,7 @@ class DistributionTests(unittest.TestCase):
         m = read_manifest(ROOT)
         self.assertIsNotNone(m, "distribution.yaml must parse as a distribution")
         self.assertEqual(m.name, "task-worker")
-        self.assertEqual(m.distribution_owned, ["SOUL.md", "config.yaml"])
+        self.assertEqual(set(m.distribution_owned), {"SOUL.md", "config.yaml", "plugins/worker-guidance"})
         self.assertEqual(m.env_requires, [])
         self.assertEqual(m.hermes_requires, "")
 
@@ -54,6 +49,10 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(cfg["platform_toolsets"]["cli"], ["file", "kanban", "skills", "terminal"])
         self.assertFalse(cfg["memory"]["memory_enabled"])
         self.assertFalse(cfg["memory"]["user_profile_enabled"])
+        self.assertIs(cfg["agent"]["kanban_guidance"], False,
+                     "profile must disable the default KANBAN_GUIDANCE block")
+        self.assertIn("worker-guidance", cfg["plugins"]["enabled"],
+                      "the profile-owned guidance plugin must be enabled")
         names = ts._select_tool_names(sorted(ts._get_platform_tools(cfg, "cli")), None, quiet_mode=True)
         print(f"\nresolved tool surface ({len(names)}): {', '.join(sorted(names))}")
         for needed in ("kanban_show", "kanban_comment", "kanban_complete", "kanban_block", "kanban_heartbeat"):
@@ -78,26 +77,29 @@ class DistributionTests(unittest.TestCase):
             self.assertTrue(forbidden not in soul, f"SOUL.md must not explain setup ({forbidden})")
         self.assertTrue("kanban comments" in soul)
 
-    def test_patch_removes_setup_steps(self):
-        patch = (ROOT / "patches" / "kanban-guidance.patch").read_text(encoding="utf-8")
-        source = _source_root() / "agent/prompt_builder.py"
+    def test_core_gate_patch(self):
+        """A config gate, not prompt-text surgery: the profile can opt out of core guidance."""
+        self.assertTrue(GATE_PATCH.is_file(), "core gate patch is missing")
+        patch = GATE_PATCH.read_text(encoding="utf-8")
+        self.assertNotIn("prompt_builder.py", patch, "the gate must not edit guidance text")
+        root = _source_root()
         with tempfile.TemporaryDirectory() as tmp:
-            staged = Path(tmp) / "agent/prompt_builder.py"
-            staged.parent.mkdir(parents=True)
-            shutil.copyfile(source, staged)
+            staged = Path(tmp)
+            for rel in CORE_FILES:
+                dest = staged / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(root / rel, dest)
             check = subprocess.run(["git", "apply", "--check", "-"], input=patch, text=True,
-                                  capture_output=True, cwd=tmp)
+                                   capture_output=True, cwd=tmp)
             self.assertEqual(check.returncode, 0, check.stderr)
             applied = subprocess.run(["git", "apply", "-"], input=patch, text=True,
                                      capture_output=True, cwd=tmp)
             self.assertEqual(applied.returncode, 0, applied.stderr)
-            result = staged.read_text(encoding="utf-8")
-            for forbidden in (ORIENT_PHRASE, ORIENT_STEP, WORKSPACE_STEP, CD_INSTRUCTION):
-                self.assertTrue(forbidden not in result, f"patched guidance still has {forbidden!r}")
-            self.assertTrue(PATCHED_FIRST_STEP in result, "lifecycle should start at the heartbeat step")
-            self.assertTrue('"the task context lists child IDs' in result)
-            self.assertTrue("`kanban_show()` lists child IDs" not in result)
-            self.assertTrue('"5. **Flag collision hotspots' in result, "lifecycle should be renumbered")
+            init = (staged / "agent/agent_init.py").read_text(encoding="utf-8")
+            defaults = (staged / "hermes_cli/config_defaults.py").read_text(encoding="utf-8")
+            self.assertIn('_agent_section.get("kanban_guidance", True)', init)
+            self.assertIn('agent._kanban_worker_guidance = ""', init)
+            self.assertIn('"kanban_guidance": True,', defaults)
 
 
 if __name__ == "__main__":
