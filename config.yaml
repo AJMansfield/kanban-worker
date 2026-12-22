@@ -16,3 +16,9 @@ memory:
   provider: ''
 agent:
   reasoning_effort: low
+  # Opt out of core's KANBAN_GUIDANCE; the profile ships its own (see below).
+  # Needs patches/kanban-guidance-gate.patch applied to the Hermes source tree.
+  kanban_guidance: false
+plugins:
+  enabled:
+    - worker-guidance

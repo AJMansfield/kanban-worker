@@ -1,11 +1,12 @@
 name: task-worker
-version: 0.1.0
-description: "Minimal kanban task worker profile: lean instructions and tools, dispatcher-injected context."
+version: 0.2.0
+description: "Minimal kanban task worker profile: lean instructions and tools, profile-owned conditional guidance."
 hermes_requires: ""
 author: Hermes Agent
 license: MIT
-# Only these two files are installed into the profile. Everything else in this
+# Only these paths are installed into the profile. Everything else in this
 # repo (README, AGENTS, patches, scripts, tests) is development content.
 distribution_owned:
   - SOUL.md
   - config.yaml
+  - plugins/worker-guidance

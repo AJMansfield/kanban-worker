@@ -1,0 +1,27 @@
+--- a/agent/agent_init.py
++++ b/agent/agent_init.py
+@@ -1201,6 +1201,12 @@
+     # of each other (gates in agent/system_prompt.py).
+     agent._tool_use_enforcement = _agent_section.get("tool_use_enforcement", "auto")
+     agent._execution_guidance = _agent_section.get("execution_guidance", "auto")
++
++    # Agent definitions that ship their own kanban guidance opt out of the default
++    # KANBAN_GUIDANCE block. Resolved here (after _load_tools) so the dispatcher-owned
++    # worker's frozen config snapshot controls it too.
++    if not bool(_agent_section.get("kanban_guidance", True)):
++        agent._kanban_worker_guidance = ""
+ 
+     # Wall-clock run budget from config — only when the constructor arg was not given.
+     if agent.run_budget_seconds is None:
+--- a/hermes_cli/config_defaults.py
++++ b/hermes_cli/config_defaults.py
+@@ -169,6 +169,9 @@
+         # read-only commands) into one batched turn; the runtime already runs them concurrently. ~70
+         # cached tokens. False disables.
+         "parallel_tool_call_guidance": True,
++        # Kanban lifecycle guidance for dispatcher-owned workers. False lets an agent
++        # definition supply its own integrated guidance instead.
++        "kanban_guidance": True,
+         # Toolchain probe: surfaces Python/pip/uv/PEP-668 state in the system prompt only when
+         # something non-default is detected (no pip module, pip/python mismatch, PEP 668 without
+         # uv); zero tokens when clean. Skipped for docker/modal/ssh backends (own probe).

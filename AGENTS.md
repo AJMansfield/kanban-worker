@@ -12,8 +12,9 @@ part of the worker profile.
 - Corrections and contained refactors are fixups folded with `rebase -i --autosquash`.
   Non-fixup refactor commits are fine when they expand what the overall diff touches.
 - LKML-style commit messages: imperative subject, blank line, why-body, honest trailers.
-- `python3 tests/test_distribution.py` before pushing; run it again after the final autosquash.
+- `python3 -m unittest discover -s tests` before pushing; run it again after the final autosquash.
 
 Keep the profile itself minimal: anything added to `SOUL.md`, `config.yaml`, or
-`distribution_owned` raises every worker's fixed prompt. Development content belongs here, in
-`scripts/`, `patches/`, or `tests/`.
+`distribution_owned` raises every worker's fixed prompt. Worker guidance belongs in the
+`plugins/worker-guidance` callable, where code can decide what to include; dev content belongs
+here, in `scripts/`, `patches/`, or `tests/`.

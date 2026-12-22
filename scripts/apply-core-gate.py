@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Delete the setup steps from kanban worker guidance.
+"""Add the `agent.kanban_guidance` opt-out gate to Hermes core.
 
-The dispatcher injects build_worker_context() into a worker's first message
-and pins TERMINAL_CWD from task.workspace_path. KANBAN_GUIDANCE still opens
-with an Orient step and a workspace cd step — decisions code has already
-made. The checked-in patch deletes both; this applies it idempotently to the
-Hermes source tree the `hermes` launcher runs.
+An agent definition can then disable the default KANBAN_GUIDANCE block from its
+own config and ship its guidance as a plugin system-prompt section. This script
+applies the checked-in patch idempotently to the source tree the `hermes`
+launcher runs — it is an API addition, not prompt-text surgery.
 
-    python3 apply-guidance-patch.py --check    # default, no writes
-    python3 apply-guidance-patch.py --apply
+    python3 apply-core-gate.py --check    # default, no writes
+    python3 apply-core-gate.py --apply
 """
 from __future__ import annotations
 
@@ -19,10 +18,12 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = ROOT / "patches" / "kanban-guidance.patch"
-REL = Path("agent/prompt_builder.py")
-OLD = 'Call `kanban_show()` first (no args — it defaults to your task).'
-NEW = '"1. **Heartbeat on long operations.**'
+PATCH = ROOT / "patches" / "kanban-guidance-gate.patch"
+FILES = ("agent/agent_init.py", "hermes_cli/config_defaults.py")
+NEW = 'if not bool(_agent_section.get("kanban_guidance", True)):'
+DEFAULT_MARKER = '"kanban_guidance": True,'
+ANCHOR_INIT = '    agent._execution_guidance = _agent_section.get("execution_guidance", "auto")'
+ANCHOR_DEFAULTS = '        "parallel_tool_call_guidance": True,'
 
 
 def resolve_target(explicit: str | None) -> Path:
@@ -32,17 +33,17 @@ def resolve_target(explicit: str | None) -> Path:
         "/home/hermes/hermes-agent",
     ]
     for c in candidates:
-        if c and (Path(c) / REL).is_file():
+        if c and (Path(c) / FILES[0]).is_file():
             return Path(c).resolve()
     # Fall back to whatever hermes_cli this interpreter imports (an installed workspace).
     try:
         import hermes_cli
         p = Path(hermes_cli.__file__).resolve().parent
-        if (p / REL).is_file():
+        if (p / FILES[0]).is_file():
             return p
     except ImportError:
         pass
-    raise SystemExit("Cannot locate agent/prompt_builder.py; pass --target or set HERMES_AGENT_ROOT")
+    raise SystemExit(f"Cannot locate {FILES[0]}; pass --target or set HERMES_AGENT_ROOT")
 
 
 def git_apply(target: Path, patch: str, *, check: bool) -> subprocess.CompletedProcess:
@@ -62,20 +63,21 @@ def main() -> int:
 
     target = resolve_target(args.target)
     patch = PATCH.read_text(encoding="utf-8")
-    content = (target / REL).read_text(encoding="utf-8")
+    init = (target / FILES[0]).read_text(encoding="utf-8")
+    defaults = (target / FILES[1]).read_text(encoding="utf-8")
 
-    if NEW in content and OLD not in content:
-        print(f"already applied: {target / REL}")
+    if NEW in init and DEFAULT_MARKER in defaults:
+        print(f"already applied: {target / FILES[0]}")
         return 0
-    if OLD not in content:
-        print(f"ERROR: {target / REL} no longer contains the expected guidance; patch needs regeneration", file=sys.stderr)
+    if ANCHOR_INIT not in init or ANCHOR_DEFAULTS not in defaults:
+        print(f"ERROR: core files no longer match the expected anchors; patch needs regeneration", file=sys.stderr)
         return 2
 
     probe = git_apply(target, patch, check=True)
     if probe.returncode != 0:
         print(f"ERROR: patch does not apply to {target}:\n{probe.stderr.strip()}", file=sys.stderr)
         return 1
-    print(f"patch applies cleanly: {target / REL}")
+    print(f"core gate applies cleanly: {target / FILES[0]}")
     if not args.apply:
         return 0
 
@@ -83,9 +85,10 @@ def main() -> int:
     if applied.returncode != 0:
         print(f"ERROR: git apply failed:\n{applied.stderr.strip()}", file=sys.stderr)
         return 1
-    result = (target / REL).read_text(encoding="utf-8")
-    assert NEW in result and OLD not in result, "post-apply verification failed"
-    print(f"applied: {target / REL}")
+    result_init = (target / FILES[0]).read_text(encoding="utf-8")
+    result_defaults = (target / FILES[1]).read_text(encoding="utf-8")
+    assert NEW in result_init and DEFAULT_MARKER in result_defaults, "post-apply verification failed"
+    print(f"applied: {target / FILES[0]}, {target / FILES[1]}")
     return 0
 
 
