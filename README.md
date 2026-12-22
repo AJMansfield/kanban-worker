@@ -28,33 +28,40 @@ few lines of identity, four toolsets, and the task context already in front of t
    dispatcher worker's frozen config snapshot controls it too. The profile sets it to `false` in
    `config.yaml`. `scripts/apply-core-gate.py` applies the patch idempotently (`--check` by
    default). Nothing in the patch edits guidance text.
-5. **Profile-owned conditional guidance.** `plugins/worker-guidance` registers one cache-safe
+5. **Profile-owned guidance.** `plugins/worker-guidance` registers one cache-safe
    system-prompt section via `ctx.register_system_prompt_section(...)`. Its callable receives the
    session-info mapping, runs once per session, and returning `""` omits the section entirely
    (`hermes_cli/plugins_dispatch.py::_render_prompt_section_text`). Code therefore decides:
    - non-worker sessions → no guidance;
-   - no child cards → integrated git+kanban rules, with **no** `kanban_show` mention at all;
-   - child cards present → additionally lists each child as `- <id>: <title>` (read-only
-     `kb.child_ids` + `kb.get_task`) and offers `kanban_show(task_id=...)` **conditionally** —
-     "if a child's role could change your terminal action", with the review/QA/release handoff
-     as the why. Code provides the data; the model decides whether to look. `build_worker_context`
-     has no child IDs, so this is the only way to know.
+   - worker sessions → the integrated git+kanban rules only. No board read, no facts, no
+     `kanban_show` mention: anything that can change during the run belongs in item 6.
 
    Plugin sections are bounded (`max_chars` 4000), sorted by ID, frozen for the session, and
    placed at `after_memory` in the volatile tier (`agent/system_prompt.py`). They cannot replace
    core content — hence the config gate above. Distributions ship plugins because
    `distribution_owned` accepts arbitrary paths, discovery scans `<home>/plugins` (the profile
    dir), and `plugins.enabled` opts them in.
-6. **Fresh workspace data, dispatcher-style.** A directory listing frozen into the system prompt
-   goes stale the moment the worker writes a file. The same plugin registers
-   `ctx.register_middleware("llm_request", ...)`; core calls `apply_llm_request_middleware`
-   on every API call with a deep-copied provider payload
-   (`agent/turn_api_request.py:169`), so the listing is rebuilt each call from
-   `HERMES_KANBAN_WORKSPACE` (fallback `resolve_context_cwd()`). It is appended to the request
-   tail as a trailing user message — the same shape as the dispatcher's per-task `context['context']`
-   injection — leaving the cached system-prompt prefix untouched. Only the copy is rewritten, so
-   nothing accumulates in the stored conversation. Bounded: top-level names/types/sizes only,
-   30 entries, 1200 chars, no commands. Gated on `owned_kanban_task()`.
+6. **Fresh, dispatcher-style context on every call.** A directory listing frozen into the system
+   prompt goes stale the moment the worker writes a file; the same is true of git state and child
+   cards. The plugin registers `ctx.register_middleware("llm_request", _per_call_context)`; core
+   calls `apply_llm_request_middleware` on every API call with a deep-copied provider payload
+   (`agent/turn_api_request.py:169`), so `_per_call_context` rebuilds up to three bounded,
+   data-only blocks and joins them into one trailing user message — the same shape as the
+   dispatcher's per-task `context['context']` injection — leaving the cached system-prompt prefix
+   untouched. Only the copy is rewritten, so nothing accumulates in stored history.
+   - `# Workspace` — top-level names/types/sizes from `HERMES_KANBAN_WORKSPACE` (fallback
+     `resolve_context_cwd()`), capped at 30 entries / 1200 chars, no contents, recursion or commands.
+   - `# Git state` — only for `.git` workspaces: `git status --short --branch` and
+     `git rev-parse --short HEAD` with a 3 s timeout, rendered as branch, HEAD and porcelain
+     lines (`clean` when empty), capped at 30 entries / 1200 chars. Fail-open on any error.
+   - `This task has child cards:` — only when `kb.child_ids` is non-empty: `- <id>: <title>`
+     from a read-only `kb.child_ids` + `kb.get_task` lookup, then `kanban_show(task_id=...)`
+     **conditionally** ("if a child's role could change your terminal action", with the
+     review/QA/release handoff as the why). Code provides the data; the model decides whether
+     to look. `build_worker_context` carries no child IDs, so this is the only way to know.
+
+   Each block fails open independently; the joined block is capped at 4000 chars by dropping
+   trailing blocks. The whole middleware is gated on `owned_kanban_task()`.
 
 ## Layout
 

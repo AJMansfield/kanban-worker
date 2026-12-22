@@ -1,6 +1,6 @@
 name: worker-guidance
 version: "0.1.0"
-description: "Conditional, integrated git+kanban guidance for the task-worker profile. Registers one cache-safe system-prompt section (child cards as data, inspection offered conditionally) and an llm_request middleware that refreshes a bounded workspace listing on every API call, dispatcher-style. No tools, hooks, network or credentials."
+description: "Integrated git+kanban rules for the task-worker profile: one cache-safe system-prompt section for session-stable rules, and an llm_request middleware that refreshes bounded workspace, git-state and child-card data on every API call, dispatcher-style. No tools, hooks, network or credentials."
 author: Hermes Agent
 provides_tools: []
 provides_hooks: []
