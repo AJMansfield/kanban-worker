@@ -29,6 +29,19 @@ def _plugin():
     return mod
 
 
+def _core_kanban():
+    """Load the dispatcher module from the launcher tree the runtime pins."""
+    root = Path("/home/hermes/hermes-agent")
+    if not (root / "gateway/session_kanban.py").is_file():
+        import hermes_cli
+        root = Path(hermes_cli.__file__).resolve().parent.parent
+    path = root / "gateway" / "session_kanban.py"
+    spec = importlib.util.spec_from_file_location("session_kanban_probe", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _git_repo(tmp):
     subprocess.run(["git", "init", "-q", tmp], check=True, capture_output=True)
     subprocess.run(["git", "-C", tmp, "-c", "user.email=a@b", "-c", "user.name=a",
@@ -143,8 +156,8 @@ class WorkerGuidanceTests(unittest.TestCase):
         fake_kb = type("KB", (), {"get_task": staticmethod(lambda c, tid: fake_task),
                                   "child_ids": staticmethod(lambda c, tid: [])})()
         fake_kbc = type("KBC", (), {"connect_closing": staticmethod(lambda: _NullContext(conn))})()
-        with patch.dict(sys.modules, {"hermes_cli.kanban_db": fake_kb,
-                                     "hermes_cli.kanban_db_connect": fake_kbc}):
+        with patch("hermes_cli.kanban_db", fake_kb, create=True), \
+             patch("hermes_cli.kanban_db_connect", fake_kbc, create=True):
             out = json.loads(mod._show_result("t_1", "/w"))
         self.assertEqual(out["task"]["id"], "t_1")
         self.assertEqual(out["worker_context"], "in the task message above")
@@ -159,8 +172,8 @@ class WorkerGuidanceTests(unittest.TestCase):
             "get_task": staticmethod(lambda c, tid: type("Task", (), {"title": "QA the change"} if tid == "t_123456" else {"title": "Release notes"})()),
         })()
         fake_kbc = type("KBC", (), {"connect_closing": staticmethod(lambda: _NullContext(conn))})()
-        with patch.dict(sys.modules, {"hermes_cli.kanban_db": fake_kb,
-                                     "hermes_cli.kanban_db_connect": fake_kbc}):
+        with patch("hermes_cli.kanban_db", fake_kb, create=True), \
+             patch("hermes_cli.kanban_db_connect", fake_kbc, create=True):
             self.assertEqual(mod._children("parent-1"), CHILDREN)
 
     def test_child_guidance_only_when_children_exist(self):
@@ -173,8 +186,8 @@ class WorkerGuidanceTests(unittest.TestCase):
         fake_kb = type("KB", (), {"get_task": staticmethod(lambda c, tid: fake_task),
                                   "child_ids": staticmethod(lambda c, tid: [])})()
         fake_kbc = type("KBC", (), {"connect_closing": staticmethod(lambda: _NullContext(conn))})()
-        with patch.dict(sys.modules, {"hermes_cli.kanban_db": fake_kb,
-                                     "hermes_cli.kanban_db_connect": fake_kbc}):
+        with patch("hermes_cli.kanban_db", fake_kb, create=True), \
+             patch("hermes_cli.kanban_db_connect", fake_kbc, create=True):
             with patch.object(mod, "_children", return_value=[]):
                 no_children = json.loads(mod._show_result("t_1", "/w"))
             with patch.object(mod, "_children", return_value=CHILDREN):
@@ -220,7 +233,7 @@ class WorkerGuidanceTests(unittest.TestCase):
 
     def test_core_claim_hook_generates_the_prefill_file(self):
         """End-to-end on the patched core: claim-time provider -> frozen file path."""
-        import gateway.session_kanban as sk
+        sk = _core_kanban()
         self.assertTrue(hasattr(sk, "_kanban_prefill"))
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "profile"

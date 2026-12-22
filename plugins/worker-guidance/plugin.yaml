@@ -1,6 +1,6 @@
 name: worker-guidance
 version: "0.1.0"
-description: "Per-call context for the task-worker profile: an llm_request middleware that seeds a wire-valid tool round from real kanban_show/terminal handler outputs on every API call, so the worker starts after its orientation calls. No system-prompt section (SOUL.md owns the rules), no hooks, network or credentials."
+description: "Start-of-session prefill provider for the task-worker profile: the dispatcher calls prefill_messages(task_id, cwd) at claim time and freezes a wire-valid orientation tool round into prefill_messages_file. Results are as-if'd efficiently (scandir, board reads, one short git call). No system-prompt section (SOUL.md owns the rules), no middleware, hooks, network or credentials."
 author: Hermes Agent
 provides_tools: []
 provides_hooks: []

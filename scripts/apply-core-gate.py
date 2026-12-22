@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Add the profile-owned prompt gates to Hermes core.
 
-Two API additions, applied idempotently to the source tree the `hermes`
-launcher runs — config gates, not prompt-text surgery:
+Three API additions, applied idempotently to the source tree the `hermes`
+launcher runs — config gates and a dispatcher-side start-of-session hook, not
+prompt-text surgery:
 
 * ``agent.kanban_guidance``: opt out of core's KANBAN_GUIDANCE block.
 * ``agent.hermes_agent_help_guidance`` / ``agent.wsl_environment_hint``: opt out
   of the docs pointer and the WSL host-filesystem paragraph; kanban workers also
   lose STEER_CHANNEL_NOTE (no live steer channel on an unattended run).
+* ``agent.kanban_prefill_provider``: the dispatcher generates the profile's
+  pre-seeded conversation turns at claim time and freezes them into
+  ``prefill_messages_file``, so core supplies them at the start of every request.
 
     python3 apply-core-gate.py --check    # default, no writes
     python3 apply-core-gate.py --apply
@@ -55,6 +59,16 @@ SPECS = (
             "agent/prompt_builder.py":
                 '    hints += [WSL_ENVIRONMENT_HINT] if is_wsl() else []',
             "hermes_cli/config_defaults.py": '        "kanban_guidance": True,',
+        },
+    },
+    {
+        "name": "kanban-prefill",
+        "patch": ROOT / "patches" / "kanban-prefill.patch",
+        "markers": {
+            "gateway/session_kanban.py": "def _kanban_prefill(task, cwd):",
+        },
+        "anchors": {
+            "gateway/session_kanban.py": "    policy = kanban_launch_policy(task, cwd, config, private)",
         },
     },
 )

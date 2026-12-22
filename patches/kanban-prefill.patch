@@ -1,0 +1,63 @@
+--- a/gateway/session_kanban.py
++++ b/gateway/session_kanban.py
+@@ -1,6 +1,7 @@
+ """Trusted dispatcher claims enter the ordinary owner's durable admission queue."""
+ import asyncio
+ import contextlib
++import importlib.util
+ from contextlib import closing
+ from dataclasses import asdict, replace
+ import threading
+@@ -11,4 +12,42 @@
+ from persistence.core.errors import AuthorityRefusal
+ 
+ 
++def _kanban_prefill(task, cwd):
++    """Profile-owned conversation turns pre-seeded at the start of a claimed card.
++
++    ``agent.kanban_prefill_provider`` in the OWNING profile's config.yaml names a
++    plugin directory under that profile's plugins/ exposing
++    ``prefill_messages(task_id, cwd)``. Its rows are written once, here at claim
++    time, and the frozen config's ``prefill_messages_file`` points at them; core's
++    API-call-time prefill insertion then supplies those turns at the start of every
++    request (agent/turn_request_assembly.py). Code owns the initial orientation
++    calls, so the local machinery does not have to spend its first turn deriving
++    them. Fail-open: a broken or absent provider changes nothing.
++    """
++    try:
++        from hermes_cli.config_effective import load_user_config_effective
++        from hermes_cli.profiles import resolve_profile_env
++        home = Path(resolve_profile_env(task.assignee)).resolve()
++        cfg = load_user_config_effective(home / 'config.yaml')
++        provider = str((cfg.get('agent') or {}).get('kanban_prefill_provider') or '').strip()
++        if not provider or '/' in provider or '.' in provider or provider.startswith('_'):
++            return None
++        source = home / 'plugins' / provider / '__init__.py'
++        if not source.is_file():
++            return None
++        spec = importlib.util.spec_from_file_location('kanban_prefill_' + provider, source)
++        mod = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(mod)
++        rows = mod.prefill_messages(task.id, cwd)
++        if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
++            return None
++        dest_dir = home / 'kanban-prefill'
++        dest_dir.mkdir(parents=True, exist_ok=True)
++        dest = dest_dir / (task.id + '.json')
++        dest.write_text(json.dumps(rows), encoding='utf-8')
++        return str(dest)
++    except Exception:
++        return None
++
++
+ def build_kanban_policy(connection, params, config):
+@@ -50,3 +88,9 @@
+     cwd = task.workspace_path
+     private = {}
++    # Pre-seed the profile's orientation tool round into the session's frozen
++    # config before build_policy snapshots it (see _kanban_prefill).
++    prefill_path = _kanban_prefill(task, cwd)
++    if prefill_path:
++        config = dict(config)
++        config['prefill_messages_file'] = prefill_path
+     policy = kanban_launch_policy(task, cwd, config, private)

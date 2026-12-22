@@ -1,6 +1,6 @@
 name: task-worker
 version: 0.2.0
-description: "Minimal kanban task worker profile: lean instructions and tools, code-owned per-call context."
+description: "Minimal kanban task worker profile: lean instructions and tools, code-owned start-of-session context."
 hermes_requires: ""
 author: Hermes Agent
 license: MIT

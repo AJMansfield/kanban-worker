@@ -23,48 +23,49 @@ few lines of identity, four toolsets, and the task context already in front of t
    `gateway/session_policy.py::build_policy` → `agent/runtime_cwd.py::resolve_agent_cwd`). No
    worker-facing text mentions any of it. `tests/test_distribution.py` guards the cwd ownership.
 4. **Config gates replace prompt-text surgery.** There is no prompt-assembly override API, and
-   several core prompt blocks had no config switch. Two checked-in patches add them:
+   several core prompt blocks had no config switch. Three checked-in patches add them:
    `patches/kanban-guidance-gate.patch` adds `agent.kanban_guidance` (default `True`);
    `patches/worker-prompt-trim.patch` adds `agent.hermes_agent_help_guidance` and
    `agent.wsl_environment_hint` (both default `True`), excludes `platform == "kanban"` from
    `STEER_CHANNEL_NOTE` alongside the existing cron/oneshot exclusions, and threads the WSL gate
-   through `build_environment_hints()`. Gates are read in `_apply_agent_section`, so the
-   dispatcher worker's frozen config snapshot controls them. `scripts/apply-core-gate.py`
-   applies both patches idempotently (`--check` by default). Neither patch edits guidance text.
+   through `build_environment_hints()`; `patches/kanban-prefill.patch` adds the claim-time hook
+   in item 6. Gates are read in `_apply_agent_section`, so the dispatcher worker's frozen config
+   snapshot controls them. `scripts/apply-core-gate.py` applies all three patches idempotently
+   (`--check` by default). No patch edits guidance text.
    `config.yaml` sets them to `false` and also turns off the existing
    `task_completion_guidance`, `parallel_tool_call_guidance` and `environment_probe` gates —
    those three are pure config, no core change.
 5. **SOUL.md is the only worker-facing prose.** `plugins/worker-guidance` registers **no**
    `register_system_prompt_section`: a frozen `# Task worker` section duplicated SOUL.md's
    lifecycle rules and carried git-workflow instructions into every worker's prompt. The
-   workflow document stays an on-demand skill in the default profile. The plugin registers only
-   the `llm_request` middleware (item 6); distributions ship plugins because
-   `distribution_owned` accepts arbitrary paths, discovery scans `<home>/plugins` (the profile
-   dir), and `plugins.enabled` opts them in. Code owns every remaining decision, so there is no
-   `hermes-plugin-sections` wrapper in the prompt at all.
-6. **The agent starts after its orientation calls.** The middleware registers
-   `ctx.register_middleware("llm_request", _per_call_context)`; core calls
-   `apply_llm_request_middleware` on every API call with a deep-copied provider payload
-   (`agent/turn_api_request.py:169`). Instead of a user-message data block the model has to
-   trust, `_per_call_context` injects a **wire-valid tool round**: an assistant row
-   (`content: ""`) with `tool_calls`, followed by one `tool` result per call id. The results are
-   genuine — code calls core's own read-only handlers before the first model turn:
-   - `kanban_show` → `tools/kanban_tools.py::_handle_show({"task_id": ...})`;
-   - `terminal` → `tools/terminal_tool.py::terminal_tool("pwd && ls -la", ...)`;
-   - a second `terminal` (`git status --short --branch && git rev-parse --short HEAD`) only
-     when `<cwd>/.git` exists.
+   workflow document stays an on-demand skill in the default profile. Distributions ship plugins
+   because `distribution_owned` accepts arbitrary paths, discovery scans `<home>/plugins` (the
+   profile dir), and `plugins.enabled` opts them in. Code owns every remaining decision, so there
+   is no `hermes-plugin-sections` wrapper in the prompt at all.
+6. **The worker starts after its orientation calls — supplied at the start, not per call.**
+   `agent.kanban_prefill_provider: worker-guidance` names the profile plugin, and
+   `patches/kanban-prefill.patch` makes the dispatcher call its
+   `prefill_messages(task_id, cwd)` **once at claim time**, write the rows to
+   `<profile>/kanban-prefill/<task_id>.json`, and freeze that path into the session's
+   `prefill_messages_file`. Core's `assemble_api_request` inserts those rows right after the
+   system prompt on every request (`agent/turn_request_assembly.py`) — a stable, pre-seeded
+   prefix, no `llm_request` middleware and no PS1-style per-call refresh.
+   The rows are a wire-valid tool round: one assistant row (`content: ""`) with `tool_calls`,
+   then one `tool` result per call id:
+   - `kanban_show` → compact task state, children, and a pointer to the worker_context already
+     in the task message;
+   - `terminal("pwd && ls -la")` → an `ls -la`-shaped listing from `os.scandir`;
+   - `terminal("git status --short --branch && git rev-parse --short HEAD")` only when
+     `<cwd>/.git` exists (one short `git` call, once).
 
-   The round is inserted at a fixed index right after the first user message, so the
-   system prompt and task message remain a byte-stable cached prefix; only the copy is
-   rewritten, so the seeded turns never land in stored history and nothing accumulates.
-   Results are rebuilt from the real handlers every call (a file created mid-run shows up in
-   the next `ls -la` / git result), capped at 12000 chars with an honest truncation marker,
-   and each handler fails open independently to a paired `(no result)` row. Gated on
-   `owned_kanban_task()`. A `This task has child cards:` block still arrives as a trailing
-   user message, only when `kb.child_ids` is non-empty: `- <id>: <title>` from a read-only
-   `kb.child_ids` + `kb.get_task` lookup, then `kanban_show(task_id=...)` **conditionally**
-   ("if a child's role could change your terminal action", with the review/QA/release
-   handoff as the why). Code provides the data; the model decides whether to look.
+   Results are **as-if'd efficiently**: `os.scandir`, a read-only board lookup and one short git
+   call, not tool handlers or a shell. The local machinery owns orientation, so it is free to
+   supply the decision to make those calls (or equivalently, what they would have returned) by
+   the cheapest means. Each result is capped at 4000 chars with a truncation marker and fails
+   open to `(no result)`. Child IDs and titles live in the `kanban_show` result; inspection
+   guidance appears there only when `kb.child_ids` is non-empty, and it stays conditional
+   ("if a child's role could change your terminal action", with the review/QA/release handoff
+   as the why). Prefill rows are API-call-time only: they never land in stored history.
 
 ## Layout
 
@@ -72,10 +73,11 @@ few lines of identity, four toolsets, and the task context already in front of t
 distribution.yaml              profile distribution manifest
 config.yaml                    minimal profile config (installed)
 SOUL.md                        minimal worker instructions (installed)
-plugins/worker-guidance/       per-call context plugin (installed)
+plugins/worker-guidance/       start-of-session prefill provider (installed)
 patches/kanban-guidance-gate.patch  adds agent.kanban_guidance to Hermes core
 patches/worker-prompt-trim.patch     adds docs/WSL gates + kanban steering exclusion
-scripts/install.sh             install the profile + apply both core patches
+patches/kanban-prefill.patch          adds the claim-time prefill hook
+scripts/install.sh             install the profile + apply all core patches
 scripts/apply-core-gate.py     idempotent patch application (--check / --apply)
 tests/                         validates manifest, config, plugin and patch against live Hermes
 README.md, AGENTS.md           development content (never installed into the profile)
@@ -110,27 +112,29 @@ hermes kanban create --title ... --assignee task-worker ...
 ```
 
 The tests resolve the tool surface with Hermes' own `tools/toolsets.py`, run `plan_install` on
-this directory, apply both core patches to scratch copies, and exercise the plugin's per-call
-middleware with fake requests, patched tool-handler adapters and mocked child IDs. They never
-write to the live install or the board.
+this directory, apply the core patches to scratch copies, exercise the prefill provider's
+wire-valid round and bounds with patched board/result helpers, and call the patched core's
+claim-time hook against a temporary profile home. They never write to the live install or the
+board.
 
 ## Status
 
-Verified end-to-end. The `task-worker` profile is installed; both core patches are applied to
-`/home/hermes/hermes-agent` and to the install workspace the launcher actually imports. A
-hello-world card (`t_9c7a3c46`) completed with a **1479-char** stored system prompt, down from
-5723 before the trim: no Hermes docs/help pointer, no `# Task worker` plugin section, no
-mid-turn steering note, no Windows host-filesystem paragraph, and no config-gated
-`Finishing the job` / `Parallel tool calls` / Python-toolchain blocks. `hermes -p task-worker
-prompt-size` reports 2610 chars (was 4828).
+Verified end-to-end. The `task-worker` profile is installed; all three core patches are applied
+to `/home/hermes/hermes-agent` and to the install workspace the launcher imports. The gateway
+was restarted so the claim-time hook is live. A hello-world card (`t_9c7a3c46`) completed with a
+**1479-char** stored system prompt, down from 5723 before the trim: no Hermes docs/help pointer,
+no `# Task worker` plugin section, no mid-turn steering note, no Windows host-filesystem
+paragraph, and no config-gated `Finishing the job` / `Parallel tool calls` / Python-toolchain
+blocks. `hermes -p task-worker prompt-size` reports 2610 chars (was 4828).
 
-With the seeded tool round, card `t_c1b46c57` completed with **8 messages / 3 tool calls**: the
-worker's first turn went straight to `write_file`, with no `kanban_show` and no `pwd && ls -la`.
-Versus the data-block design on the same task (`t_9c7a3c46`, 11 messages / 5 calls):
-input tokens 25269 → 18257, output 668 → 336, cache reads 32512 → 29696 in that pair of
-runs (absolute token counts vary with the provider's cache state; message/call counts are the
-stable metric). No provider rejections and zero managed-worker errors. The real-chain probe
-confirms valid call/result pairing, genuine handler outputs, fresh results on the second call and no accumulation.
+With pre-seeded tool calls at the start, card `t_92c547bd` completed with **8 messages / 3 tool
+calls**: first turn `write_file`, no `kanban_show`, no `pwd && ls -la`. The claim-time hook wrote
+`kanban-prefill/t_92c547bd.json` (863 bytes): a wire-valid round with compact as-if results.
+Ablation — setting `kanban_prefill_provider: ""` in the installed profile config and
+dispatching `t_9375ed79` — brought the orientation calls straight back: `kanban_show` and
+`pwd && ls -la` as the first two turns, **12 messages / 5 tool calls**. Absolute token counts
+vary with the provider's cache state; message/call counts are the stable metric. No provider
+rejections and zero managed-worker errors in either run.
 Next: dispatch a card with child tasks to exercise the conditional `kanban_show` guidance
 end-to-end.
 

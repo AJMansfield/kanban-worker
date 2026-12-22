@@ -34,6 +34,11 @@ agent:
   # (this worker is container-bound and must not reach for Windows files).
   hermes_agent_help_guidance: false
   wsl_environment_hint: false
+  # Code owns the orientation tool calls: at claim time the dispatcher calls this
+  # profile plugin's prefill_messages(task_id, cwd) and freezes the resulting
+  # conversation rows into prefill_messages_file (patch: kanban-prefill.patch).
+  # Needs patches/kanban-prefill.patch applied to the Hermes source tree.
+  kanban_prefill_provider: worker-guidance
   # Opt out of core's KANBAN_GUIDANCE; SOUL.md owns the worker lifecycle rules.
   # Needs patches/kanban-guidance-gate.patch applied to the Hermes source tree.
   kanban_guidance: false
