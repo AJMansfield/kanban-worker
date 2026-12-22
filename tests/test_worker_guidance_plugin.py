@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -57,6 +58,44 @@ class WorkerGuidanceTests(unittest.TestCase):
                 text = mod.render(dict(INFO, session_id="local-a1b2c3", conversation_id="local-a1b2c3"))
         self.assertIn("kanban comments", text)
         self.assertTrue("kanban_show" not in text)
+
+    def test_workspace_snapshot_is_injected_unconditionally(self):
+        # A predictable knowledge gap: `pwd && ls -la` cost a whole tool call
+        # in the hello-world transcript. Code should answer it at assembly time.
+        mod = _plugin()
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "hello.py").write_text("print('hi')")
+            Path(tmp, "src").mkdir()
+            with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
+                with patch.object(mod, "_children", return_value=[]):
+                    text = mod.render(dict(INFO, cwd=tmp))
+        self.assertIn("# Workspace", text)
+        self.assertIn(tmp, text)
+        self.assertIn("`hello.py`", text)
+        self.assertIn("`src`", text)
+        self.assertIn("dir", text)
+        self.assertTrue("kanban_show" not in text)
+        for forbidden in ("pwd", "ls -la", "cd "):
+            self.assertTrue(forbidden not in text, f"snapshot must be data, not a command ({forbidden})")
+
+    def test_empty_workspace_snapshot(self):
+        mod = _plugin()
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
+                with patch.object(mod, "_children", return_value=[]):
+                    text = mod.render(dict(INFO, cwd=tmp))
+        self.assertIn("empty", text)
+
+    def test_workspace_snapshot_is_bounded(self):
+        mod = _plugin()
+        with tempfile.TemporaryDirectory() as tmp:
+            for i in range(60):
+                Path(tmp, f"file{i:03d}.txt").write_text("x")
+            with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
+                with patch.object(mod, "_children", return_value=[]):
+                    text = mod.render(dict(INFO, cwd=tmp))
+        self.assertIn("more", text)
+        self.assertLess(len(text), 2600)
 
     def test_children_lookup_returns_ids_and_titles(self):
         mod = _plugin()
