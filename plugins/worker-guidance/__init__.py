@@ -25,20 +25,30 @@ _BASE = (
     "with a `hotspot: <path>` comment."
 )
 
-_CHILDREN = (
-    "\n\nThis task has child cards: inspect them with `kanban_show(task_id=...)` before "
-    "choosing the terminal action. When a review/QA/release child depends on this task, "
-    "`kanban_complete` releases it — never sticky-block for review-required or request "
-    "same-card review as well."
+_CHILD_NOTE_TAIL = (
+    "\n\nInspect these with `kanban_show(task_id=...)` if a child's role could change your "
+    "terminal action: review/QA/release children are released by `kanban_complete` — never "
+    "sticky-block for review-required or request same-card review as well. Otherwise finishing "
+    "your own card is enough."
 )
 
 
-def _child_ids(task_id: str) -> list[str]:
+def _children(task_id: str) -> list[tuple[str, str]]:
     """Read-only board lookup, pinned to HERMES_KANBAN_DB by core's connector."""
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
     with kbc.connect_closing() as conn:
-        return kb.child_ids(conn, task_id)
+        children = []
+        for cid in kb.child_ids(conn, task_id):
+            task = kb.get_task(conn, cid)
+            title = (task.title if task is not None else "") or "(untitled)"
+            children.append((cid, title))
+        return children
+
+
+def _children_clause(children: list[tuple[str, str]]) -> str:
+    lines = "\n".join(f"- {cid}: {title}" for cid, title in children)
+    return "\n\nThis task has child cards:\n" + lines + _CHILD_NOTE_TAIL
 
 
 def render(session_info) -> str:
@@ -52,10 +62,10 @@ def render(session_info) -> str:
     if not task_id:
         return ""
     try:
-        children = _child_ids(task_id)
+        children = _children(task_id)
     except Exception:
         children = []  # fail open: no child clause, no lookup instruction
-    return _BASE + (_CHILDREN if children else "")
+    return _BASE + (_children_clause(children) if children else "")
 
 
 def register(ctx):

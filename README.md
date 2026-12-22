@@ -34,9 +34,11 @@ few lines of identity, four toolsets, and the task context already in front of t
    (`hermes_cli/plugins_dispatch.py::_render_prompt_section_text`). Code therefore decides:
    - non-worker sessions → no guidance;
    - no child cards → integrated git+kanban rules, with **no** `kanban_show` mention at all;
-   - child cards present → additionally a short clause naming `kanban_show(task_id=...)` and
-     explaining the review-model handoff. `build_worker_context` has no child IDs, so this is
-     the only way to know; the plugin reads `kb.child_ids` read-only, pinned to `HERMES_KANBAN_DB`.
+   - child cards present → additionally lists each child as `- <id>: <title>` (read-only
+     `kb.child_ids` + `kb.get_task`) and offers `kanban_show(task_id=...)` **conditionally** —
+     "if a child's role could change your terminal action", with the review/QA/release handoff
+     as the why. Code provides the data; the model decides whether to look. `build_worker_context`
+     has no child IDs, so this is the only way to know.
 
    Plugin sections are bounded (`max_chars` 4000), sorted by ID, frozen for the session, and
    placed at `after_memory` in the volatile tier (`agent/system_prompt.py`). They cannot replace
