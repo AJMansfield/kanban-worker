@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Delete the orientation step from kanban worker guidance.
+"""Delete the setup steps from kanban worker guidance.
 
-Hermes' dispatcher already injects build_worker_context() into a worker's
-first message. KANBAN_GUIDANCE still opens its lifecycle with an Orient step
-that names the lookup, which is what makes a worker reach for the tool. The
-checked-in patch removes that step entirely; this applies it idempotently to
-the Hermes source tree the `hermes` launcher runs.
+The dispatcher injects build_worker_context() into a worker's first message
+and pins TERMINAL_CWD from task.workspace_path. KANBAN_GUIDANCE still opens
+with an Orient step and a workspace cd step — decisions code has already
+made. The checked-in patch deletes both; this applies it idempotently to the
+Hermes source tree the `hermes` launcher runs.
 
     python3 apply-guidance-patch.py --check    # default, no writes
     python3 apply-guidance-patch.py --apply
@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PATCH = ROOT / "patches" / "kanban-guidance.patch"
 REL = Path("agent/prompt_builder.py")
 OLD = 'Call `kanban_show()` first (no args — it defaults to your task).'
-NEW = '"1. **Work inside the workspace.**'
+NEW = '"1. **Heartbeat on long operations.**'
 
 
 def resolve_target(explicit: str | None) -> Path:

@@ -17,20 +17,23 @@ nothing: a few lines of identity, four toolsets, and the task context already in
    `tools/toolsets.py` — no core/composite bundle is merged in. Only `file`, `kanban`, `skills`,
    `terminal` are enabled. `skills` stays so a skill can still be loaded on demand when a task
    needs it; indexing an empty skills directory costs essentially nothing.
-3. **Code owns the initial context; the prompt says nothing about it.** The dispatcher does the
-   equivalent of the initial call at spawn time: `gateway/session_kanban.py::build_kanban_policy`
-   calls `hermes_cli.kanban_db.build_worker_context`, and `_run_task_turns` builds the worker's
-   first message as `skills + context['context'] + frame['text']`. `kanban_show`'s
-   `worker_context` field is that same string (`tools/kanban_tools.py::_handle_show`). The
-   remaining overhead was `KANBAN_GUIDANCE`'s Orient step, which told every dispatcher worker to
-   make a call for information the code had already injected. Saying it *doesn't* need to call it
-   is no better — it still puts the idea in the prompt. `patches/kanban-guidance.patch` deletes
-   the step and renumbers the lifecycle; `scripts/apply-guidance-patch.py` applies it
-   (idempotent, `--check` by default). `kanban_show(task_id=...)` remains for child cards.
+3. **Code owns setup; the prompt says nothing about it.** The dispatcher injects context at
+   spawn time: `gateway/session_kanban.py::build_kanban_policy` calls
+   `hermes_cli.kanban_db.build_worker_context`, and `_run_task_turns` builds the worker's first
+   message as `skills + context['context'] + frame['text']`; `kanban_show`'s `worker_context` is
+   that same string (`tools/kanban_tools.py::_handle_show`). It also pins the working directory:
+   `cwd = task.workspace_path` → `gateway/session_policy.py::build_policy` sets `TERMINAL_CWD`,
+   and `agent/runtime_cwd.py::resolve_agent_cwd` is the single source of truth for the agent cwd.
+   `KANBAN_GUIDANCE` still opened with an Orient step and a `cd $HERMES_KANBAN_WORKSPACE` step —
+   decisions code had already made. Saying the agent doesn't need to make them is no better; it
+   still puts the idea in the prompt. `patches/kanban-guidance.patch` deletes both steps and
+   renumbers the lifecycle; `scripts/apply-guidance-patch.py` applies it (idempotent, `--check`
+   by default). `kanban_show(task_id=...)` remains for child cards.
 4. **Kanban comments are durable memory.** The profile's `SOUL.md` says so in one line: short
    decisions, evidence, commit/series state, blockers at checkpoints. `SOUL.md` and the patched
-   guidance contain no orientation instruction, no injection explanation, and no no-args
-   `kanban_show()` reference.
+   guidance contain no orientation instruction, no injection explanation, no cd instruction, and
+   no no-args `kanban_show()` reference. `tests/test_distribution.py` guards that the dispatcher
+   still owns `TERMINAL_CWD`.
 
 ## Layout
 
@@ -38,7 +41,7 @@ nothing: a few lines of identity, four toolsets, and the task context already in
 distribution.yaml              profile distribution manifest
 config.yaml                    minimal profile config (installed)
 SOUL.md                        minimal worker instructions (installed)
-patches/kanban-guidance.patch  deletes the framework's Orient step
+patches/kanban-guidance.patch  deletes the framework's Orient and workspace steps
 scripts/install.sh             install the profile + apply the patch
 scripts/apply-guidance-patch.py  idempotent patch application (--check / --apply)
 tests/test_distribution.py     validates manifest, config, SOUL.md and patch against live Hermes
