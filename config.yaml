@@ -1,0 +1,18 @@
+# Minimal task-worker profile config.
+# An explicit platform_toolsets.cli list is authoritative: only these toolsets
+# are enabled; core/composite defaults are not merged in (tools/toolsets.py).
+# The dispatcher adds the kanban toolset to every claimed card anyway; listing
+# it here makes the profile's own `hermes -p task-worker` surface identical.
+_config_version: 60
+platform_toolsets:
+  cli:
+    - file
+    - kanban
+    - skills
+    - terminal
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+  provider: ''
+agent:
+  reasoning_effort: low
