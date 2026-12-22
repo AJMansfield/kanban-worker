@@ -53,17 +53,31 @@ class WorkerGuidanceTests(unittest.TestCase):
         # lives in HERMES_KANBAN_TASK. Guidance must not gate on their equality.
         mod = _plugin()
         with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
-            with patch.object(mod, "_child_ids", return_value=[]):
+            with patch.object(mod, "_children", return_value=[]):
                 text = mod.render(dict(INFO, session_id="local-a1b2c3", conversation_id="local-a1b2c3"))
         self.assertIn("kanban comments", text)
         self.assertTrue("kanban_show" not in text)
 
-    def test_child_guidance_only_when_children_exist(self):
+    def test_children_lookup_returns_ids_and_titles(self):
         mod = _plugin()
+        conn = object()
+        fake_kb = type("KB", (), {
+            "child_ids": staticmethod(lambda c, tid: ["t_123456", "t_abcdef"]),
+            "get_task": staticmethod(lambda c, tid: type("Task", (), {"title": "QA the change"} if tid == "t_123456" else {"title": "Release notes"})()),
+        })
+        fake_kbc = type("KBC", (), {"connect_closing": staticmethod(lambda: _NullContext(conn))})
+        with patch.dict("sys.modules", {"hermes_cli.kanban_db": fake_kb,
+                                       "hermes_cli.kanban_db_connect": fake_kbc}):
+            result = mod._children("parent-1")
+        self.assertEqual(result, [("t_123456", "QA the change"), ("t_abcdef", "Release notes")])
+
+    def test_child_guidance_lists_children_and_is_conditional(self):
+        mod = _plugin()
+        children = [("t_123456", "QA the change"), ("t_abcdef", "Release notes")]
         with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
-            with patch.object(mod, "_child_ids", return_value=[]):
+            with patch.object(mod, "_children", return_value=[]):
                 no_children = mod.render(INFO)
-            with patch.object(mod, "_child_ids", return_value=["child-1", "child-2"]):
+            with patch.object(mod, "_children", return_value=children):
                 with_children = mod.render(INFO)
         for text in (no_children, with_children):
             self.assertIn("kanban comments", text)
@@ -71,20 +85,35 @@ class WorkerGuidanceTests(unittest.TestCase):
             self.assertIn("fixup", text)
         self.assertTrue("kanban_show" not in no_children,
                         "no-children prompt must not mention kanban_show at all")
+        self.assertIn("This task has child cards:", with_children)
+        self.assertIn("- t_123456: QA the change", with_children)
+        self.assertIn("- t_abcdef: Release notes", with_children)
         self.assertIn("kanban_show(task_id=...)", with_children)
-        self.assertIn("inspect them", with_children)
+        self.assertIn(" if ", with_children, "inspection must be conditional, not an order")
+        self.assertTrue("inspect them" not in with_children)
+        self.assertTrue("before choosing the terminal action" not in with_children)
+        self.assertIn("review/QA/release", with_children)
         self.assertLess(len(no_children), 2000)
         self.assertGreater(len(with_children), len(no_children))
 
     def test_worker_facing_text_is_silent_about_setup(self):
         mod = _plugin()
         with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "task-1"}):
-            with patch.object(mod, "_child_ids", return_value=[]):
+            with patch.object(mod, "_children", return_value=[]):
                 text = mod.render(INFO)
         combined = ((ROOT / "SOUL.md").read_text(encoding="utf-8") + "\n" + text).lower()
         for forbidden in ("kanban_show()", "call `kanban_show`", "orient", "injected",
                           "first message", "$hermes_kanban_workspace", "cd "):
             self.assertTrue(forbidden not in combined, f"worker prompt still names {forbidden!r}")
+
+
+class _NullContext:
+    def __init__(self, value):
+        self.value = value
+    def __enter__(self):
+        return self.value
+    def __exit__(self, *a):
+        return False
 
 
 if __name__ == "__main__":
