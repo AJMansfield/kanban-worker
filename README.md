@@ -105,10 +105,22 @@ mocked child IDs. They never write to the live install or the board.
 
 ## Status
 
-Scaffold + verified install path. The `task-worker` profile is installed; the core gate patch is
+Verified end-to-end. The `task-worker` profile is installed; the core gate patch is
 applied both to `/home/hermes/hermes-agent` and to the install workspace the `hermes` launcher
-actually imports, so `agent.kanban_guidance: false` takes effect for dispatched workers. A
-hello-world card (`t_4052ba8e`) was dispatched and completed; its transcript and system prompt
-were read back from the profile's `state.db`. Next: dispatch a card with child tasks to exercise
-the conditional `kanban_show` guidance end-to-end, and trim the config-gated guidance blocks
+actually imports, so `agent.kanban_guidance: false` takes effect for dispatched workers.
+A hello-world card (`t_b10fc0e3`) completed with the profile-owned `# Task worker` section in
+its stored system prompt and no `# Kanban task execution protocol` block; its final assistant
+message also reflects the per-call workspace context, so the plugin and its `llm_request`
+middleware both ran in a real worker. Next: dispatch a card with child tasks to exercise the
+conditional `kanban_show` guidance end-to-end, and trim the config-gated guidance blocks
 identified in the transcript review.
+
+## Troubleshooting a dispatch that never completes
+
+Read `<profile>/logs/managed-worker.log` first — that is where the spawned worker's own stderr
+(and tracebacks) land, redacted. `Session: local-...` followed by
+`Kanban owner refused: Kanban execution unknown; retained by owner` in `hermes kanban log`
+means the owner lost its worker *before* prompt assembly; it is a symptom, not the cause.
+The durable fix for an `AuthError: Profile 'task-worker' has no model provider set` is the
+`model:` block in `config.yaml`: provider selection is per profile, and `--force` installs
+replace that file, so a `hermes config set` on the installed profile would not survive.
