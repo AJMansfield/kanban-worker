@@ -12,11 +12,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 import hermes_yaml as yaml  # noqa: E402  (Hermes' own YAML front end)
 
-# The worker-facing prompt must be silent about orientation: mentioning the
-# tool or the injection is what makes the agent reach for the tool.
+# The worker-facing prompt must be silent about setup: mentioning the tool,
+# the injection, or the cwd is what makes the agent reach for them.
 ORIENT_PHRASE = "Call `kanban_show()` first"
 ORIENT_STEP = '"1. **Orient.**'
-PATCHED_FIRST_STEP = '"1. **Work inside the workspace.**'
+WORKSPACE_STEP = '"1. **Work inside the workspace.**'
+CD_INSTRUCTION = "cd $HERMES_KANBAN_WORKSPACE"
+PATCHED_FIRST_STEP = '"1. **Heartbeat on long operations.**'
+
+
+def _source_root() -> Path:
+    root = Path("/home/hermes/hermes-agent")
+    if (root / "agent/prompt_builder.py").is_file():
+        return root
+    import hermes_cli  # installed-workspace fallback
+    return Path(hermes_cli.__file__).resolve().parent
 
 
 class DistributionTests(unittest.TestCase):
@@ -51,19 +61,26 @@ class DistributionTests(unittest.TestCase):
         for heavy in ("web_search", "browser_cdp", "session_search", "image_gen", "computer_use"):
             self.assertNotIn(heavy, names)
 
-    def test_soul_is_minimal_and_silent_about_orientation(self):
+    def test_dispatcher_owns_cwd(self):
+        # Guard: deleting the cd instruction is only safe while code still sets it.
+        root = _source_root()
+        dispatch = (root / "gateway/session_kanban.py").read_text(encoding="utf-8")
+        policy = (root / "gateway/session_policy.py").read_text(encoding="utf-8")
+        self.assertIn("cwd = task.workspace_path", dispatch)
+        self.assertIn("params = {'source': 'cli', 'cwd': cwd}", dispatch)
+        self.assertIn("terminal['TERMINAL_CWD'] = cwd", policy)
+
+    def test_soul_is_minimal_and_silent_about_setup(self):
         soul = (ROOT / "SOUL.md").read_text(encoding="utf-8").lower()
         self.assertLess(len(soul), 1200, "SOUL.md must stay minimal")
-        for forbidden in ("kanban_show", "injected", "ground truth", "lookup", "orient", "first message"):
-            self.assertTrue(forbidden not in soul, f"SOUL.md must not explain orientation ({forbidden})")
+        for forbidden in ("kanban_show", "injected", "ground truth", "lookup", "orient",
+                          "first message", "$hermes_kanban_workspace", "work inside", "cd "):
+            self.assertTrue(forbidden not in soul, f"SOUL.md must not explain setup ({forbidden})")
         self.assertTrue("kanban comments" in soul)
 
-    def test_patch_removes_the_orientation_step(self):
+    def test_patch_removes_setup_steps(self):
         patch = (ROOT / "patches" / "kanban-guidance.patch").read_text(encoding="utf-8")
-        source = Path("/home/hermes/hermes-agent") / "agent/prompt_builder.py"
-        if not source.is_file():  # installed-workspace fallback
-            import hermes_cli
-            source = Path(hermes_cli.__file__).resolve().parent / "agent/prompt_builder.py"
+        source = _source_root() / "agent/prompt_builder.py"
         with tempfile.TemporaryDirectory() as tmp:
             staged = Path(tmp) / "agent/prompt_builder.py"
             staged.parent.mkdir(parents=True)
@@ -75,12 +92,12 @@ class DistributionTests(unittest.TestCase):
                                      capture_output=True, cwd=tmp)
             self.assertEqual(applied.returncode, 0, applied.stderr)
             result = staged.read_text(encoding="utf-8")
-            self.assertTrue(ORIENT_PHRASE not in result, "patched guidance still asks for the initial call")
-            self.assertTrue(ORIENT_STEP not in result, "patched guidance still has an Orient step")
-            self.assertTrue(PATCHED_FIRST_STEP in result, "lifecycle should start at the workspace step")
+            for forbidden in (ORIENT_PHRASE, ORIENT_STEP, WORKSPACE_STEP, CD_INSTRUCTION):
+                self.assertTrue(forbidden not in result, f"patched guidance still has {forbidden!r}")
+            self.assertTrue(PATCHED_FIRST_STEP in result, "lifecycle should start at the heartbeat step")
             self.assertTrue('"the task context lists child IDs' in result)
             self.assertTrue("`kanban_show()` lists child IDs" not in result)
-            self.assertTrue('"6. **Flag collision hotspots' in result, "lifecycle should be renumbered")
+            self.assertTrue('"5. **Flag collision hotspots' in result, "lifecycle should be renumbered")
 
 
 if __name__ == "__main__":
