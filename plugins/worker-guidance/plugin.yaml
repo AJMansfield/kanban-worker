@@ -1,6 +1,6 @@
 name: worker-guidance
 version: "0.1.0"
-description: "Per-call context for the task-worker profile: one llm_request middleware refreshing bounded workspace, git-state and child-card data on every API call, dispatcher-style. No system-prompt section (SOUL.md owns the rules), no tools, hooks, network or credentials."
+description: "Per-call context for the task-worker profile: an llm_request middleware that seeds a wire-valid tool round from real kanban_show/terminal handler outputs on every API call, so the worker starts after its orientation calls. No system-prompt section (SOUL.md owns the rules), no hooks, network or credentials."
 author: Hermes Agent
 provides_tools: []
 provides_hooks: []

@@ -203,7 +203,7 @@ class WorkerGuidanceTests(unittest.TestCase):
                     result = mod._per_call_context(**_request({"role": "user", "content": "do the task"}))
                 _, tools = _seed_rows(result["request"]["messages"])
                 self.assertIn("truncated", tools[0]["content"])
-                self.assertLess(len(tools[0]["content"]), 4200)
+                self.assertLess(len(tools[0]["content"]), 12100)
                 self.assertTrue(tools[1]["content"], "a failed handler still gets a paired result")
 
     def test_per_call_context_on_tool_turn(self):

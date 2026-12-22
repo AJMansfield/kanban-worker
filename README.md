@@ -42,27 +42,29 @@ few lines of identity, four toolsets, and the task context already in front of t
    `distribution_owned` accepts arbitrary paths, discovery scans `<home>/plugins` (the profile
    dir), and `plugins.enabled` opts them in. Code owns every remaining decision, so there is no
    `hermes-plugin-sections` wrapper in the prompt at all.
-6. **Fresh, dispatcher-style context on every call.** A directory listing frozen into the system
-   prompt goes stale the moment the worker writes a file; the same is true of git state and child
-   cards. The plugin registers `ctx.register_middleware("llm_request", _per_call_context)`; core
-   calls `apply_llm_request_middleware` on every API call with a deep-copied provider payload
-   (`agent/turn_api_request.py:169`), so `_per_call_context` rebuilds up to three bounded,
-   data-only blocks and joins them into one trailing user message — the same shape as the
-   dispatcher's per-task `context['context']` injection — leaving the cached system-prompt prefix
-   untouched. Only the copy is rewritten, so nothing accumulates in stored history.
-   - `# Workspace` — top-level names/types/sizes from `HERMES_KANBAN_WORKSPACE` (fallback
-     `resolve_context_cwd()`), capped at 30 entries / 1200 chars, no contents, recursion or commands.
-   - `# Git state` — only for `.git` workspaces: `git status --short --branch` and
-     `git rev-parse --short HEAD` with a 3 s timeout, rendered as branch, HEAD and porcelain
-     lines (`clean` when empty), capped at 30 entries / 1200 chars. Fail-open on any error.
-   - `This task has child cards:` — only when `kb.child_ids` is non-empty: `- <id>: <title>`
-     from a read-only `kb.child_ids` + `kb.get_task` lookup, then `kanban_show(task_id=...)`
-     **conditionally** ("if a child's role could change your terminal action", with the
-     review/QA/release handoff as the why). Code provides the data; the model decides whether
-     to look. `build_worker_context` carries no child IDs, so this is the only way to know.
+6. **The agent starts after its orientation calls.** The middleware registers
+   `ctx.register_middleware("llm_request", _per_call_context)`; core calls
+   `apply_llm_request_middleware` on every API call with a deep-copied provider payload
+   (`agent/turn_api_request.py:169`). Instead of a user-message data block the model has to
+   trust, `_per_call_context` injects a **wire-valid tool round**: an assistant row
+   (`content: ""`) with `tool_calls`, followed by one `tool` result per call id. The results are
+   genuine — code calls core's own read-only handlers before the first model turn:
+   - `kanban_show` → `tools/kanban_tools.py::_handle_show({"task_id": ...})`;
+   - `terminal` → `tools/terminal_tool.py::terminal_tool("pwd && ls -la", ...)`;
+   - a second `terminal` (`git status --short --branch && git rev-parse --short HEAD`) only
+     when `<cwd>/.git` exists.
 
-   Each block fails open independently; the joined block is capped at 4000 chars by dropping
-   trailing blocks. The whole middleware is gated on `owned_kanban_task()`.
+   The round is inserted at a fixed index right after the first user message, so the
+   system prompt and task message remain a byte-stable cached prefix; only the copy is
+   rewritten, so the seeded turns never land in stored history and nothing accumulates.
+   Results are rebuilt from the real handlers every call (a file created mid-run shows up in
+   the next `ls -la` / git result), capped at 12000 chars with an honest truncation marker,
+   and each handler fails open independently to a paired `(no result)` row. Gated on
+   `owned_kanban_task()`. A `This task has child cards:` block still arrives as a trailing
+   user message, only when `kb.child_ids` is non-empty: `- <id>: <title>` from a read-only
+   `kb.child_ids` + `kb.get_task` lookup, then `kanban_show(task_id=...)` **conditionally**
+   ("if a child's role could change your terminal action", with the review/QA/release
+   handoff as the why). Code provides the data; the model decides whether to look.
 
 ## Layout
 
@@ -109,8 +111,8 @@ hermes kanban create --title ... --assignee task-worker ...
 
 The tests resolve the tool surface with Hermes' own `tools/toolsets.py`, run `plan_install` on
 this directory, apply both core patches to scratch copies, and exercise the plugin's per-call
-middleware with fake requests and mocked child IDs. They never write to the live install or the
-board.
+middleware with fake requests, patched tool-handler adapters and mocked child IDs. They never
+write to the live install or the board.
 
 ## Status
 
@@ -120,11 +122,17 @@ hello-world card (`t_9c7a3c46`) completed with a **1479-char** stored system pro
 5723 before the trim: no Hermes docs/help pointer, no `# Task worker` plugin section, no
 mid-turn steering note, no Windows host-filesystem paragraph, and no config-gated
 `Finishing the job` / `Parallel tool calls` / Python-toolchain blocks. `hermes -p task-worker
-prompt-size` reports 2610 chars (was 4828). The `llm_request` middleware is still registered;
-the real-chain probes still show all three fresh blocks. The worker still spent its first turn on
-`kanban_show` + `pwd && ls -la` — the former is invited by the `kanban_show` schema, and is the
-next cut. Next: dispatch a card with child tasks to exercise the conditional `kanban_show`
-guidance end-to-end.
+prompt-size` reports 2610 chars (was 4828).
+
+With the seeded tool round, card `t_c1b46c57` completed with **8 messages / 3 tool calls**: the
+worker's first turn went straight to `write_file`, with no `kanban_show` and no `pwd && ls -la`.
+Versus the data-block design on the same task (`t_9c7a3c46`, 11 messages / 5 calls):
+input tokens 25269 → 18257, output 668 → 336, cache reads 32512 → 29696 in that pair of
+runs (absolute token counts vary with the provider's cache state; message/call counts are the
+stable metric). No provider rejections and zero managed-worker errors. The real-chain probe
+confirms valid call/result pairing, genuine handler outputs, fresh results on the second call and no accumulation.
+Next: dispatch a card with child tasks to exercise the conditional `kanban_show` guidance
+end-to-end.
 
 ## Troubleshooting a dispatch that never completes
 

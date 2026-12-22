@@ -1,4 +1,4 @@
-"""Fresh, code-owned per-call context for task workers.
+"""Code-owned per-call context for task workers: a seeded, real tool round.
 
 Worker identity and lifecycle rules live in SOUL.md; there is deliberately no
 system-prompt section here. Code owns every decision: which sessions get context,
@@ -7,17 +7,17 @@ which facts (and which tool name) ever reach the model.
 """
 from __future__ import annotations
 
+import json
 import os
-import subprocess
 from pathlib import Path
 
-_WORKSPACE_ENTRY_LIMIT = 30
-_WORKSPACE_CHAR_LIMIT = 1200
-_WORKSPACE_NAME_LIMIT = 80
-_GIT_ENTRY_LIMIT = 30
-_GIT_CHAR_LIMIT = 1200
-_GIT_TIMEOUT_S = 3
-_CONTEXT_CHAR_LIMIT = 4000
+_TERMINAL_TIMEOUT_S = 10
+_SEED_CHAR_LIMIT = 12000
+_SEED_SHOW = "call_seed_kanban_show"
+_SEED_WORKSPACE = "call_seed_workspace"
+_SEED_GIT = "call_seed_git"
+_WORKSPACE_CMD = "pwd && ls -la"
+_GIT_CMD = "git status --short --branch && git rev-parse --short HEAD"
 
 _CHILD_NOTE_TAIL = (
     "\n\nInspect these with `kanban_show(task_id=...)` if a child's role could change your "
@@ -27,98 +27,55 @@ _CHILD_NOTE_TAIL = (
 )
 
 
-def _workspace_snapshot(cwd: str) -> str:
-    """Bounded top-level workspace listing, assembled at request time.
+def _show_result(task_id: str) -> str:
+    """The exact `kanban_show` result: core's own read-only board handler."""
+    from tools.kanban_tools import _handle_show
+    return _handle_show({"task_id": task_id})
 
-    Names and sizes only — no contents, no recursion, no commands. Cheap
-    enough to recompute on every API call so the data never goes stale.
-    """
-    cwd = (cwd or "").strip()
-    if not cwd:
-        return ""
-    head = "\n\n# Workspace\n`" + cwd + "`\n"
+
+def _terminal_result(command: str, cwd: str) -> str:
+    """The exact `terminal` result: core's own terminal tool ran the command."""
+    from tools.terminal_tool import terminal_tool
+    return terminal_tool(command, force=True, timeout=_TERMINAL_TIMEOUT_S,
+                         workdir=cwd or None)
+
+
+def _bounded_result(call) -> str:
+    """Run a real handler, fail open, and cap only the injected copy."""
     try:
-        with os.scandir(cwd) as it:
-            entries = []
-            for entry in it:
-                try:
-                    is_dir = entry.is_dir(follow_symlinks=False)
-                    size = None if is_dir else entry.stat(follow_symlinks=False).st_size
-                except OSError:
-                    is_dir, size = False, None
-                name = entry.name[:_WORKSPACE_NAME_LIMIT]
-                if len(entry.name) > _WORKSPACE_NAME_LIMIT:
-                    name += "…"
-                entries.append((name, is_dir, size))
-    except OSError:
-        return head + "not listable"
-    entries.sort(key=lambda e: e[0])
-    if not entries:
-        return head + "empty"
-    lines, used = [], len(head)
-    for name, is_dir, size in entries[:_WORKSPACE_ENTRY_LIMIT]:
-        detail = f", {size} B" if size is not None else ""
-        line = f"- `{name}` ({'dir' if is_dir else 'file'}{detail})"
-        if used + len(line) + 1 > _WORKSPACE_CHAR_LIMIT:
-            break
-        lines.append(line)
-        used += len(line) + 1
-    if not lines:
-        lines = [f"- … {len(entries)} entries, listing truncated"]
-    elif len(entries) > len(lines):
-        lines.append(f"- … {len(entries) - len(lines)} more")
-    return head + "\n".join(lines)
+        text = str(call()).strip()
+    except Exception:
+        return "(no result)"
+    if len(text) > _SEED_CHAR_LIMIT:
+        return text[:_SEED_CHAR_LIMIT] + "\n… (truncated)"
+    return text or "(no result)"
 
 
-def _git_state(cwd: str) -> str:
-    """Bounded git facts for `.git` workspaces, rebuilt at request time.
+def _seed_round(task_id: str, cwd: str) -> list[dict]:
+    """A wire-valid tool-call round whose results are genuine tool outputs.
 
-    Two short git reads (status with branch, abbreviated HEAD), each with a
-    timeout and fail-open on any error. The block is data only: branch, HEAD
-    and porcelain status lines, never a command to run.
+    Code makes the orientation calls on the worker's behalf before the first
+    model turn, so the agent starts *after* them rather than being told about
+    them in a user-message data block. The assistant row claims no reasoning:
+    content is empty and the calls are read-only.
     """
-    cwd = (cwd or "").strip()
-    if not cwd or not (Path(cwd) / ".git").exists():
-        return ""
-    try:
-        status = subprocess.run(
-            ["git", "-C", cwd, "status", "--short", "--branch", "--porcelain=v1"],
-            capture_output=True, text=True, timeout=_GIT_TIMEOUT_S)
-        head = subprocess.run(
-            ["git", "-C", cwd, "rev-parse", "--short", "HEAD"],
-            capture_output=True, text=True, timeout=_GIT_TIMEOUT_S)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    if status.returncode or head.returncode:
-        return ""
-    branch, changes = "", []
-    for line in status.stdout.splitlines():
-        if line.startswith("## "):
-            branch = line[3:].split("...")[0].split(" [")[0].strip()
-        elif line.strip():
-            changes.append(line)
-    short = head.stdout.strip().splitlines()
-    out = ["\n\n# Git state", "`" + cwd + "`"]
-    if branch:
-        out.append("branch: " + branch)
-    if short:
-        out.append("HEAD: " + short[0])
-    if not changes:
-        out.append("clean")
-    else:
-        used, kept = sum(len(x) + 1 for x in out), []
-        for line in changes[:_GIT_ENTRY_LIMIT]:
-            entry = "- `" + line[:_WORKSPACE_NAME_LIMIT] + "`"
-            if used + len(entry) + 1 > _GIT_CHAR_LIMIT:
-                break
-            kept.append(entry)
-            used += len(entry) + 1
-        if not kept:
-            kept = [f"- … {len(changes)} changes, listing truncated"]
-        elif len(changes) > len(kept):
-            kept.append(f"- … {len(changes) - len(kept)} more")
-        out.extend(kept)
-    return "\n".join(out)
+    calls = [{"id": _SEED_SHOW, "type": "function",
+              "function": {"name": "kanban_show", "arguments": "{}"}},
+             {"id": _SEED_WORKSPACE, "type": "function",
+              "function": {"name": "terminal",
+                           "arguments": json.dumps({"command": _WORKSPACE_CMD})}}]
+    results = [(_SEED_SHOW, lambda: _show_result(task_id)),
+               (_SEED_WORKSPACE, lambda: _terminal_result(_WORKSPACE_CMD, cwd))]
+    if cwd and (Path(cwd) / ".git").exists():
+        calls.append({"id": _SEED_GIT, "type": "function",
+                      "function": {"name": "terminal",
+                                   "arguments": json.dumps({"command": _GIT_CMD})}})
+        results.append((_SEED_GIT, lambda: _terminal_result(_GIT_CMD, cwd)))
+    out = [{"role": "assistant", "content": "", "tool_calls": calls}]
+    for call_id, call in results:
+        out.append({"role": "tool", "tool_call_id": call_id,
+                    "content": _bounded_result(call)})
+    return out
 
 
 def _children(task_id: str) -> list[tuple[str, str]]:
@@ -148,14 +105,14 @@ def _child_block(task_id: str) -> str:
 
 
 def _per_call_context(**kw):
-    """llm_request middleware: dispatcher-style fresh facts on every API call.
+    """llm_request middleware: start every API call after the seeded tool round.
 
     Core calls apply_llm_request_middleware on every API call with a deep-copied
-    provider payload (agent/turn_api_request.py:169). Rebuilding the bounded
-    blocks here keeps workspace, git and child data current after the worker
-    edits files or creates cards; appending to the request tail keeps the cached
-    system-prompt prefix untouched. Only the copy is rewritten, so nothing
-    accumulates in the stored conversation.
+    provider payload (agent/turn_api_request.py:169), so the round is rebuilt
+    from real handlers each call and inserted at a *fixed* position — right
+    after the first user message — keeping that prefix byte-stable. Only the
+    copy is rewritten: the seeded turns never land in stored history, so the
+    model's real turns follow them coherently and nothing accumulates.
     """
     from agent.delegation_context import owned_kanban_task
     task_id = owned_kanban_task()
@@ -174,27 +131,19 @@ def _per_call_context(**kw):
             cwd = str(resolve_context_cwd() or "")
         except Exception:
             cwd = ""
-    parts = []
-    for fn in (lambda: _workspace_snapshot(cwd), lambda: _git_state(cwd),
-               lambda: _child_block(task_id)):
-        try:
-            text = fn().strip()
-        except Exception:
-            text = ""
-        if text:
-            parts.append(text)
-    while len(parts) > 1 and len("\n\n".join(parts)) > _CONTEXT_CHAR_LIMIT:
-        parts.pop()
-    block = "\n\n".join(parts)
-    if not block:
-        return None
-    last = messages[-1]
-    if isinstance(last, dict) and last.get("role") == "user" and isinstance(last.get("content"), str):
-        updated = dict(last)
-        updated["content"] = updated["content"] + "\n\n" + block
-        out = messages[:-1] + [updated]
-    else:
-        out = messages + [{"role": "user", "content": block}]
+    seed = _seed_round(task_id, cwd)
+    idx = next((i for i, m in enumerate(messages)
+                if isinstance(m, dict) and m.get("role") == "user"), 0)
+    out = messages[:idx + 1] + seed + messages[idx + 1:]
+    clause = _child_block(task_id).strip()
+    if clause:
+        last = out[-1]
+        if isinstance(last, dict) and last.get("role") == "user" and isinstance(last.get("content"), str):
+            updated = dict(last)
+            updated["content"] = updated["content"] + clause
+            out = out[:-1] + [updated]
+        else:
+            out = out + [{"role": "user", "content": clause}]
     return {"request": {**request, "messages": out}, "source": "worker-guidance.context"}
 
 
