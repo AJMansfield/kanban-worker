@@ -94,6 +94,9 @@ mocked child IDs. They never write to the live install or the board.
 ## Status
 
 Scaffold + verified install path. The `task-worker` profile is installed; the core gate patch is
-verified applicable but **not applied** to the live Hermes source repo (still clean) — that is a
-global change, so `./scripts/install.sh` is the opt-in step. Next: dispatch a real card to
-`task-worker` and measure the fixed prompt against a default-profile worker.
+applied both to `/home/hermes/hermes-agent` and to the install workspace the `hermes` launcher
+actually imports, so `agent.kanban_guidance: false` takes effect for dispatched workers. A
+hello-world card (`t_4052ba8e`) was dispatched and completed; its transcript and system prompt
+were read back from the profile's `state.db`. Next: dispatch a card with child tasks to exercise
+the conditional `kanban_show` guidance end-to-end, and trim the config-gated guidance blocks
+identified in the transcript review.

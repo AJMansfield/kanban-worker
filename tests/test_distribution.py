@@ -2,7 +2,6 @@
 """Validate the task-worker distribution against Hermes' own code. No live writes."""
 from __future__ import annotations
 
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -83,12 +82,22 @@ class DistributionTests(unittest.TestCase):
         patch = GATE_PATCH.read_text(encoding="utf-8")
         self.assertNotIn("prompt_builder.py", patch, "the gate must not edit guidance text")
         root = _source_root()
+        # Baseline from HEAD, not the working tree: applying the gate to the live
+        # source tree must not change what this test asserts.
+        baseline = {}
+        for rel in CORE_FILES:
+            shown = subprocess.run(["git", "-C", str(root), "show", f"HEAD:{rel}"],
+                                   text=True, capture_output=True)
+            self.assertEqual(shown.returncode, 0, shown.stderr)
+            baseline[rel] = shown.stdout
+        if 'if not bool(_agent_section.get("kanban_guidance", True))' in baseline[CORE_FILES[0]]:
+            self.skipTest("core gate is already committed upstream")
         with tempfile.TemporaryDirectory() as tmp:
             staged = Path(tmp)
             for rel in CORE_FILES:
                 dest = staged / rel
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(root / rel, dest)
+                dest.write_text(baseline[rel], encoding="utf-8")
             check = subprocess.run(["git", "apply", "--check", "-"], input=patch, text=True,
                                    capture_output=True, cwd=tmp)
             self.assertEqual(check.returncode, 0, check.stderr)

@@ -5,8 +5,6 @@ cards exist, and therefore whether `kanban_show` is ever mentioned at all.
 """
 from __future__ import annotations
 
-import os
-
 PROFILE = "task-worker"
 SECTION_ID = "task-worker.guidance"
 
@@ -47,8 +45,11 @@ def render(session_info) -> str:
     """Render once per session. Empty string means the section is omitted."""
     if str(session_info.get("profile_name") or "") != PROFILE:
         return ""
-    task_id = (os.environ.get("HERMES_KANBAN_TASK") or "").strip()
-    if not task_id or task_id != str(session_info.get("session_id") or ""):
+    # Core's single identity predicate: agent.session_id is a `local-...`
+    # conversation id, not the task id, and delegate children must not inherit it.
+    from agent.delegation_context import owned_kanban_task
+    task_id = owned_kanban_task()
+    if not task_id:
         return ""
     try:
         children = _child_ids(task_id)
