@@ -1,6 +1,6 @@
 name: worker-guidance
 version: "0.1.0"
-description: "Start-of-session prefill provider for the task-worker profile: the dispatcher calls prefill_messages(task_id, cwd) at claim time and freezes a wire-valid orientation tool round into prefill_messages_file. Results are as-if'd efficiently (scandir, board reads, one short git call). No system-prompt section (SOUL.md owns the rules), no middleware, hooks, network or credentials."
+description: "Start-of-session prefill provider for the task-worker profile: the dispatcher calls prefill_messages(task_id, cwd) at claim time and freezes a wire-valid orientation tool round (kanban_show, workspace listing, unconditional git state) into prefill_messages_file. Results are as-if'd efficiently (scandir, board reads, short git reads for real repos; honest not-a-repo result otherwise). No system-prompt section (SOUL.md owns the rules), no middleware, hooks, network or credentials."
 author: Hermes Agent
 provides_tools: []
 provides_hooks: []

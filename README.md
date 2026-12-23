@@ -55,14 +55,17 @@ few lines of identity, four toolsets, and the task context already in front of t
    - `kanban_show` → compact task state, children, and a pointer to the worker_context already
      in the task message;
    - `terminal("pwd && ls -la")` → an `ls -la`-shaped listing from `os.scandir`;
-   - `terminal("git status --short --branch && git rev-parse --short HEAD")` only when
-     `<cwd>/.git` exists (one short `git` call, once).
+   - `terminal("git status --short --branch && git rev-parse --short HEAD")` **always** —
+     for a real repo, two short `git` reads produce branch/HEAD/porcelain data; for a
+     non-repo workspace, the as-if result is an honest
+     `fatal: not a git repository ...` with exit code 128 (a filesystem stat, no git call).
 
-   Results are **as-if'd efficiently**: `os.scandir`, a read-only board lookup and one short git
-   call, not tool handlers or a shell. The local machinery owns orientation, so it is free to
-   supply the decision to make those calls (or equivalently, what they would have returned) by
-   the cheapest means. Each result is capped at 4000 chars with a truncation marker and fails
-   open to `(no result)`. Child IDs and titles live in the `kanban_show` result; inspection
+   Results are **as-if'd efficiently**: `os.scandir`, a read-only board lookup and two short
+   git reads (only for real repos), not tool handlers or a shell. The local machinery owns
+   orientation, so it is free to supply the decision to make those calls (or equivalently,
+   what they would have returned) by the cheapest means. Each result is capped at 4000 chars
+   with a truncation marker and fails open to `(no result)`. Child IDs and titles live in the
+   `kanban_show` result; inspection
    guidance appears there only when `kb.child_ids` is non-empty, and it stays conditional
    ("if a child's role could change your terminal action", with the review/QA/release handoff
    as the why). Prefill rows are API-call-time only: they never land in stored history.
@@ -135,6 +138,15 @@ dispatching `t_9375ed79` — brought the orientation calls straight back: `kanba
 `pwd && ls -la` as the first two turns, **12 messages / 5 tool calls**. Absolute token counts
 vary with the provider's cache state; message/call counts are the stable metric. No provider
 rejections and zero managed-worker errors in either run.
+
+The integrated git feature-branch workflow guidance is back in `SOUL.md` (905 bytes). With it,
+a scratch card (`t_aeb6efd0`) opened with `pwd; git status 2>&1 | head -20; ls -la` — the
+worker checked git on a non-repo workspace that had no `.git`, exactly the predictable
+knowledge gap the guidance creates. Making the synthetic git call unconditional (with an
+honest `fatal: not a git repository ...`, exit 128, result for non-repos) removed that turn:
+`t_f1680f7c` opened with `write_file`, 8 messages / 3 tool calls, no git check. Both cards
+were left on the board for inspection.
+
 Next: dispatch a card with child tasks to exercise the conditional `kanban_show` guidance
 end-to-end.
 

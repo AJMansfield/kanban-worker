@@ -6,7 +6,7 @@ the session's ``prefill_messages_file``. Core then inserts those turns right
 after the system prompt on every API call (agent/turn_request_assembly.py), so
 the local machinery starts in a context where its orientation calls already
 happened. Results are as-if'd by the cheapest means that answers the question —
-``os.scandir`` / board reads / one short git call — with no tool subprocess or
+``os.scandir`` / board reads / one short git call (only for real repos) — with no tool subprocess or
 per-call refresh.
 
 Worker identity and lifecycle rules live in SOUL.md; there is no system-prompt
@@ -106,7 +106,16 @@ def _workspace_result(cwd: str) -> str:
 
 
 def _git_result(cwd: str) -> str:
-    """As-if terminal git-state result; only for `.git` workspaces."""
+    """As-if terminal git-state result; an honest non-repo result when there is none.
+
+    The check is a filesystem stat, not a git call: on a scratch workspace there
+    is nothing to ask git, and the synthetic call's result is simply what git
+    would have said. Only a real `.git` workspace pays for the two short reads.
+    """
+    non_repo = json.dumps({"output": "fatal: not a git repository (or any of the parent mounts): .git",
+                           "exit_code": 128, "error": None})
+    if not cwd or not (Path(cwd) / ".git").exists():
+        return non_repo
     try:
         status = subprocess.run(
             ["git", "-C", cwd, "status", "--short", "--branch", "--porcelain=v1"],
@@ -117,7 +126,7 @@ def _git_result(cwd: str) -> str:
     except (OSError, subprocess.SubprocessError):
         return ""
     if status.returncode or head.returncode:
-        return ""
+        return non_repo
     branch = ""
     if status.stdout.startswith("## "):
         branch = "branch: " + status.stdout.splitlines()[0][3:].split("...")[0].split(" [")[0]
@@ -143,11 +152,10 @@ def prefill_messages(task_id: str, cwd: str) -> list[dict]:
                            "arguments": json.dumps({"command": _WORKSPACE_CMD})}}]
     results = [(_SEED_SHOW, lambda: _show_result(task_id, cwd)),
                (_SEED_WORKSPACE, lambda: _workspace_result(cwd))]
-    if cwd and (Path(cwd) / ".git").exists():
-        calls.append({"id": _SEED_GIT, "type": "function",
-                      "function": {"name": "terminal",
-                                   "arguments": json.dumps({"command": _GIT_CMD})}})
-        results.append((_SEED_GIT, lambda: _git_result(cwd)))
+    calls.append({"id": _SEED_GIT, "type": "function",
+                  "function": {"name": "terminal",
+                               "arguments": json.dumps({"command": _GIT_CMD})}})
+    results.append((_SEED_GIT, lambda: _git_result(cwd)))
     rows = [{"role": "assistant", "content": "", "tool_calls": calls}]
     for call_id, call in results:
         try:
