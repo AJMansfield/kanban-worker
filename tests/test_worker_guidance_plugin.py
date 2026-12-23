@@ -101,12 +101,12 @@ class WorkerGuidanceTests(unittest.TestCase):
     def test_round_is_a_wire_valid_tool_call_round(self):
         mod = _plugin()
         rows = _round(mod)
-        self.assertEqual([r["role"] for r in rows], ["assistant", "tool", "tool"])
+        self.assertEqual([r["role"] for r in rows], ["assistant", "tool", "tool", "tool"])
         seed = rows[0]
         self.assertEqual(seed["content"], "")
         calls = seed["tool_calls"]
         self.assertEqual([t["function"]["name"] for t in calls],
-                         ["kanban_show", "terminal"])
+                         ["kanban_show", "terminal", "terminal"])
         for t in calls:
             self.assertEqual(t["type"], "function")
             self.assertTrue(t["id"].startswith("call_seed_"))
@@ -117,7 +117,7 @@ class WorkerGuidanceTests(unittest.TestCase):
     def test_seed_results_are_the_asif_results(self):
         mod = _plugin()
         rows = _round(mod)
-        self.assertEqual([r["content"] for r in rows[1:]], [SHOW, TERM])
+        self.assertEqual([r["content"] for r in rows[1:]], [SHOW, TERM, TERM])
 
     def test_no_subprocess_or_tool_handler_in_workspace_result(self):
         """Efficient means: os.scandir, not terminal_tool or a shell."""
@@ -199,11 +199,19 @@ class WorkerGuidanceTests(unittest.TestCase):
         self.assertIn(" if ", clause, "inspection stays conditional, not an order")
         self.assertIn("review/QA/release", clause)
 
-    def test_git_seed_only_for_git_workspaces(self):
+    def test_git_seed_is_unconditional(self):
+        """The synthetic git call is always present, even on a non-repo workspace.
+
+        Git-workflow guidance in SOUL.md makes a worker check git first on a
+        scratch workspace; seeding that call (with an honest non-repo result)
+        removes the reason to re-derive it.
+        """
         mod = _plugin()
         with tempfile.TemporaryDirectory() as tmp:
             plain = _round(mod, cwd=tmp)
-            self.assertEqual(len(plain[0]["tool_calls"]), 2)
+            self.assertEqual(len(plain[0]["tool_calls"]), 3)
+            self.assertEqual(len(plain[1:]), 3)
+            self.assertIn("git status", plain[0]["tool_calls"][2]["function"]["arguments"])
             _git_repo(tmp)
             git = _round(mod, cwd=tmp)
             calls = git[0]["tool_calls"]
@@ -220,6 +228,10 @@ class WorkerGuidanceTests(unittest.TestCase):
         self.assertIn("branch:", out["output"])
         self.assertIn("HEAD:", out["output"])
         self.assertLess(len(out["output"]), 4000)
+        with tempfile.TemporaryDirectory() as plain:
+            out = json.loads(mod._git_result(plain))
+        self.assertEqual(out["exit_code"], 128)
+        self.assertIn("not a git repository", out["output"])
 
     def test_result_is_bounded_and_fails_open(self):
         mod = _plugin()
@@ -230,6 +242,8 @@ class WorkerGuidanceTests(unittest.TestCase):
         self.assertIn("truncated", rows[1]["content"])
         self.assertLess(len(rows[1]["content"]), 4200)
         self.assertTrue(rows[2]["content"], "a failed result still gets a paired row")
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(rows[3]["content"], "the git result is seeded on a non-repo workspace too")
 
     def test_core_claim_hook_generates_the_prefill_file(self):
         """End-to-end on the patched core: claim-time provider -> frozen file path."""
@@ -249,7 +263,7 @@ class WorkerGuidanceTests(unittest.TestCase):
             self.assertIsNotNone(dest)
             rows = json.loads(Path(dest).read_text(encoding="utf-8"))
             self.assertEqual(rows[0]["role"], "assistant")
-            self.assertEqual(len(rows), 3)
+            self.assertEqual(len(rows), 4)
             self.assertEqual(sorted(t["id"] for t in rows[0]["tool_calls"]),
                              sorted(r["tool_call_id"] for r in rows[1:]))
 

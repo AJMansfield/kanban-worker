@@ -112,6 +112,15 @@ class DistributionTests(unittest.TestCase):
         self.assertIn("params = {'source': 'cli', 'cwd': cwd}", dispatch)
         self.assertIn("terminal['TERMINAL_CWD'] = cwd", policy)
 
+    def test_soul_carries_the_feature_branch_workflow(self):
+        """The integrated git workflow rules live in SOUL.md, not a plugin section."""
+        soul = (ROOT / "SOUL.md").read_text(encoding="utf-8")
+        for phrase in ("micro-commits", "Test commits before implementation commits",
+                       "isolated `git worktree`", "fixups", "`rebase -i --autosquash`",
+                       "LKML-style messages", "honest trailers"):
+            self.assertIn(phrase, soul, "SOUL.md lost the feature-branch workflow guidance")
+        self.assertLess(len(soul), 1200)
+
     def test_soul_is_minimal_and_silent_about_setup(self):
         soul = (ROOT / "SOUL.md").read_text(encoding="utf-8").lower()
         self.assertLess(len(soul), 1200, "SOUL.md must stay minimal")
